@@ -1,0 +1,22 @@
+# HID descriptor of the ELAN1200, read from register 0x0001
+# tools/probe_hid_descriptor.py, with i2c_hid_acpi still attached (pad powered)
+#
+#   0000: 1e 00 00 01 64 01 02 00 03 00 10 00 04 00 00 00
+#   0010: 05 00 06 00 f3 04 45 30 11 00 00 00 00 00 ff ff
+#
+# decoded
+#   0x00 wHIDDescLength       0x001E  30
+#   0x02 bcdVersion           0x0100  HID over I2C v1.00
+#   0x04 wReportDescLength    0x0164  356
+#   0x06 wReportDescRegister  0x0002
+#   0x08 wInputRegister       0x0003
+#   0x0A wMaxInputLength      0x0010  16 = 2-byte length + report ID + 13-byte payload
+#   0x0C wOutputRegister      0x0004
+#   0x0E wMaxOutputLength     0x0000
+#   0x10 wCommandRegister     0x0005
+#   0x12 wDataRegister        0x0006
+#   0x14 wVendorID            0x04F3
+#   0x16 wProductID           0x3045
+#   0x18 wVersionID           0x0011
+#   0x1A reserved             0x0000 0xFFFF
+1e000001 64010200 03001000 04000000 05000600 f3044530 11000000 0000ffff

@@ -18,8 +18,8 @@ the missing driver.
 | I²C address | `0x15`, 7-bit |
 | Bus speed | 400 kHz, controller clock 120 MHz |
 | Touchpad IRQ | **IO-APIC GSI 109, level, active low** — *not* a `GpioInt` |
-| HID descriptor | 30 bytes at register `0x0001` (address from ACPI `_DSM`) |
-| Report descriptor | 356 bytes, captured — see [`docs/03-report-descriptor.md`](docs/03-report-descriptor.md) |
+| HID descriptor | 30 bytes at register `0x0001` — **confirmed** (input `0x0003`, command `0x0005`, data `0x0006`) |
+| Report descriptor | 356 bytes at register `0x0002` — **confirmed byte-identical to the capture** |
 
 The interrupt being a plain GSI is the single most important finding: Windows 7 can hook
 it with `IoConnectInterrupt` and does **not** need `GpioClx` or an Intel GPIO driver.
@@ -49,6 +49,7 @@ i2c-driver/
 │   └── parse_report_descriptor.py HID report descriptor parser
 ├── captures/
 │   ├── touchpad-rdesc.hex     356-byte report descriptor (from debugfs)
+│   ├── hid-descriptor.txt     30-byte HID descriptor, read from the pad
 │   └── touchpad-move.hidraw.txt   xxd dump of one finger moving
 └── acpi/
     ├── DSDT_ASUS_F541UJ.dsl   full DSDT, disassembled with iasl
@@ -65,9 +66,10 @@ python3 tools/parse_report_descriptor.py captures/touchpad-rdesc.hex --offsets
 # 2. decode a capture taken with:  sudo cat /dev/hidraw0 > move.bin
 python3 tools/decode_hidraw.py captures/touchpad-move.hidraw.txt
 
-# 3. probe the HID descriptor on the live pad (the open question)
+# 3. probe the live pad (HID descriptor + report descriptor + input frames)
 sudo modprobe i2c-dev
 sudo python3 tools/probe_hid_descriptor.py
+sudo python3 tools/probe_hid_descriptor.py --input 8    # move a finger
 ```
 
 ## Roadmap
@@ -75,15 +77,14 @@ sudo python3 tools/probe_hid_descriptor.py
 | Milestone | Goal | State |
 |---|---|---|
 | M0 | map BAR0, read `IC_COMP_TYPE` = `0x44570140` | not started |
-| M1 | read the 30-byte HID descriptor from the pad | **blocked**: raw read returned garbage |
-| M2 | read the 356-byte report descriptor and match the capture | pending |
+| M1 | read the 30-byte HID descriptor from the pad | **done** (from Linux, `tools/probe_hid_descriptor.py`) |
+| M2 | read the 356-byte report descriptor and match the capture | **done** (byte-identical) |
 | M3 | receive input reports on the GSI 109 interrupt | pending |
 | M4 | `hidclass` creates `HID\ELAN1200&COL01` and the pointer moves | pending |
 | M5 | `COL02` + `AsusPTPFilter.sys` -> precision gestures | pending |
 | M6 | S3 suspend/resume | pending |
 
-M1 is the current blocker; see [docs/04](docs/04-i2c-hid-protocol.md#open-question-the-hid-descriptor)
-and `tools/probe_hid_descriptor.py`.
+The protocol is fully mapped; what remains is Windows kernel code. Start with M0.
 
 ## Contributing / testing notes
 

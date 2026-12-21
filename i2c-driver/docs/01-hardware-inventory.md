@@ -17,7 +17,10 @@ Point-LP). The "source" column says how to reproduce it.
 | Bus speed | 400 kHz (`0x00061A80`) | DSDT `_CRS` |
 | Interrupt | `Interrupt(Level, ActiveLow, Exclusive)` -> **GSI 109** | DSDT `_CRS` + `/proc/interrupts` |
 | HID descriptor register | `0x0001`, 30 bytes | DSDT `_DSM` |
-| Report descriptor | 356 bytes | debugfs `/sys/kernel/debug/hid/0018:04F3:3045.0001/rdesc` |
+| Report descriptor | 356 bytes, register `0x0002` | debugfs + direct read, byte-identical |
+| Input reports | register `0x0003`, 16-byte reads (2-byte length + report ID + payload) | HID descriptor |
+| Command / data registers | `0x0005` / `0x0006` | HID descriptor |
+| Firmware version | `0x0011` | HID descriptor `wVersionID` |
 
 ```
 $ grep -i ELAN /proc/interrupts

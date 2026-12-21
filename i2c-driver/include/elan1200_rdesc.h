@@ -13,9 +13,29 @@
 #define ELAN_LPSS_PRIV_OFFSET    0x200u  /* LPSS private block inside BAR0 */
 #define ELAN_GSI                 109     /* Interrupt() level, active-low */
 
-/* --- HID descriptor (register 0x0001 of the HID-over-I2C protocol) --- */
-#define ELAN_HID_DESC_REG        0x0001u
-#define ELAN_HID_DESC_LEN        30u
+/* --- HID descriptor, read from the pad on hardware (see docs/04) --- */
+#define ELAN_HID_DESC_REG        0x0001u   /* where the descriptor itself lives */
+#define ELAN_HID_DESC_LEN        30u       /* wHIDDescLength = 0x001E */
+#define ELAN_REPORT_DESC_REG     0x0002u   /* wReportDescRegister */
+#define ELAN_INPUT_REG           0x0003u   /* wInputRegister  */
+#define ELAN_MAX_INPUT_LEN       16u       /* wMaxInputLength: 2-byte len + ID + 13 */
+#define ELAN_OUTPUT_REG          0x0004u   /* wOutputRegister (unused, max len 0) */
+#define ELAN_COMMAND_REG         0x0005u   /* wCommandRegister */
+#define ELAN_DATA_REG            0x0006u   /* wDataRegister */
+#define ELAN_VID                 0x04F3u
+#define ELAN_PID                 0x3045u
+#define ELAN_FW_VERSION          0x0011u
+
+/* HID-over-I2C command opcodes, written to ELAN_COMMAND_REG */
+#define HIDI2C_CMD_RESET         0x0001u
+#define HIDI2C_CMD_GET_REPORT    0x0002u
+#define HIDI2C_CMD_SET_REPORT    0x0005u
+#define HIDI2C_CMD_SET_POWER     0x0008u
+#define HIDI2C_CMD_GET_HID_DESC  0x000Au
+#define HIDI2C_CMD_SET_OUTPUT    0x000Bu
+#define HIDI2C_CMD_GET_INPUT     0x000Cu
+#define HIDI2C_POWER_ON          0x0000u
+#define HIDI2C_POWER_SLEEP       0x0001u
 
 /* --- Maximum report payload sizes (excluding the report ID byte) --- */
 #define ELAN_RPT_IN_MOUSE_LEN    8u   /* Report ID 0x01 */

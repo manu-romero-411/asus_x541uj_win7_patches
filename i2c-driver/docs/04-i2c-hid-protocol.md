@@ -1,25 +1,72 @@
 # 04 — HID over I²C protocol
 
 Reference: *HID over I²C Protocol Specification v1.0* (Microsoft). The pad reports
-`I2C HID v1.00` in `dmesg`, so it implements revision 1.0.
+`I2C HID v1.00` in `dmesg`, and its descriptor confirms `bcdVersion = 0x0100`.
+
+**Status: the register map below is confirmed on hardware** (see
+[Confirmed HID descriptor](#confirmed-hid-descriptor)). Nothing here is a guess any more.
 
 ## Framing
 
 ```
-host -> device, register write : [reg_lo][reg_hi]
+host -> device, register write : [reg_lo][reg_hi] [payload...]
 host -> device, register read  : [reg_lo][reg_hi]  then read N bytes
-device -> host                 : [len_lo][len_hi][payload...]
 ```
 
-Payload for commands and reports carries a 2-byte little-endian report ID or opcode
-prefix:
+Two different read shapes are used by this part:
+
+| Register | Read returns |
+|---|---|
+| `0x0001` HID descriptor | **raw payload**, 30 bytes, starting with `1e 00` (= `wHIDDescLength`) |
+| `0x0002` report descriptor | **raw payload**, 356 bytes, starting with `05 01` |
+| `0x0003` input | **2-byte length prefix + payload** (see below) |
+
+There is **no length prefix on descriptor reads**. Chasing one is what made the first
+manual probe look like garbage.
+
+## Confirmed HID descriptor
+
+Read with `tools/probe_hid_descriptor.py` while `i2c_hid_acpi` was attached, so the pad was
+powered and initialised:
 
 ```
-command with argument : [op_lo][op_hi][arglen_lo][arglen_hi][arg...]
-report with ID        : [op_lo][op_hi][len_lo][len_hi][report_id_lo][report_id_hi][data]
+register 0x0001:
+  0000: 1e 00 00 01 64 01 02 00 03 00 10 00 04 00 00 00
+  0010: 05 00 06 00 f3 04 45 30 11 00 00 00 00 00 ff ff
 ```
+
+| Offset | Field | Value | Meaning |
+|---|---|---|---|
+| 0x00 | `wHIDDescLength` | `0x001E` (30) | correct length |
+| 0x02 | `bcdVersion` | `0x0100` | HID over I²C v1.00 |
+| 0x04 | `wReportDescLength` | `0x0164` (**356**) | matches the captured descriptor |
+| 0x06 | `wReportDescRegister` | **`0x0002`** | where the report descriptor lives |
+| 0x08 | `wInputRegister` | **`0x0003`** | input reports are read here |
+| 0x0A | `wMaxInputLength` | **`0x0010`** (16) | 2-byte prefix + report ID + 13 bytes |
+| 0x0C | `wOutputRegister` | `0x0004` | output reports (none used: `wMaxOutputLength` = 0) |
+| 0x0E | `wMaxOutputLength` | `0x0000` | no output reports |
+| 0x10 | `wCommandRegister` | **`0x0005`** | commands are written here |
+| 0x12 | `wDataRegister` | **`0x0006`** | command parameters / bulk data |
+| 0x14 | `wVendorID` | `0x04F3` | ELAN |
+| 0x16 | `wProductID` | `0x3045` | ELAN1200 |
+| 0x18 | `wVersionID` | `0x0011` | firmware 17 |
+| 0x1A | reserved | `0x0000`, `0xFFFF` | last two bytes read as `ff ff` |
+
+⚠️ Note the deviation from the "usual" I²C-HID map, which is
+output `0x0004`, command `0x0005`, data `0x0006` on *most* parts but is frequently
+assumed to be command `0x0004`, data `0x0005`. Here the **output register is 0x0004**,
+so a driver that hardcodes the common layout would send `RESET` and `SET_POWER` to the
+wrong register. Always read the descriptor first.
 
 ## Command opcodes
+
+Written to `wCommandRegister` (`0x0005`). If the command takes a parameter, the 2-byte
+parameter goes to `wDataRegister` (`0x0006`) immediately after the opcode:
+
+```
+SET_POWER(ON)  : write 0x0008 to 0x0005, then write 0x0000 to 0x0006
+RESET          : write 0x0001 to 0x0005
+```
 
 | Opcode | Command |
 |---|---|
@@ -30,114 +77,86 @@ report with ID        : [op_lo][op_hi][len_lo][len_hi][report_id_lo][report_id_h
 | `0x0005` | SET_REPORT |
 | `0x0006` | SET_IDLE |
 | `0x0007` | SET_PROTOCOL |
-| `0x0008` | SET_POWER |
+| `0x0008` | SET_POWER (`0x00` = ON, `0x01` = SLEEP) |
 | `0x000A` | GET_HID_DESCRIPTOR |
 | `0x000B` | SET_OUTPUT_REPORT |
 | `0x000C` | GET_INPUT_REPORT |
 
-`SET_POWER` argument: `0x00` = ON, `0x01` = SLEEP.
+## Input reports
 
-## The 30-byte HID descriptor
+Read `wMaxInputLength` = **16 bytes** from register `0x0003`. The first two bytes are a
+little-endian length that **counts the whole transfer, including itself**:
 
-Layout (`<H` = little endian 16 bit):
+```
+14 bytes: 10 00 | 04 | 03 d7 06 d0 05 ac 74 01 00 0e 34 00 00
+          ^^^^^   ^^   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+          len=16  ID   report 0x04 payload (13 bytes)
+```
 
-| Offset | Field | Expected here |
-|---|---|---|
-| 0x00 | `wHIDDescLength` | `0x001E` (30) |
-| 0x02 | `bcdVersion` | `0x0100` |
-| 0x04 | `wReportDescLength` | `0x0164` (356) |
-| 0x06 | `wReportDescRegister` | unknown, likely `0x0002` |
-| 0x08 | `wInputRegister` | unknown, likely `0x0003` |
-| 0x0A | `wMaxInputLength` | unknown, likely `0x000E` (14 = 13 + report ID) |
-| 0x0C | `wOutputRegister` | likely `0x0000` |
-| 0x0E | `wMaxOutputLength` | likely `0x0000` |
-| 0x10 | `wCommandRegister` | likely `0x0004` |
-| 0x12 | `wDataRegister` | likely `0x0005` |
-| 0x14 | `wVendorID` | `0x04F3` |
-| 0x16 | `wProductID` | `0x3045` |
-| 0x18 | `wVersionID` | `0x0100` |
-| 0x1A | reserved | 4 bytes |
+`16 = 2 + 1 + 13`, exactly `wMaxInputLength`, which confirms both the prefix semantics
+and the size. A stray read of `0x0003` during probing returned
+`07 00 | 0d 10 03 00 02`, i.e. length 7 = 2 + 5 bytes of a report `0x0D` frame, same
+arithmetic.
 
-The values marked *likely* follow the common I²C-HID register map used by essentially all
-ELAN/Atmel/Synaptics parts. **They must be confirmed by reading the real descriptor** —
-see the open question below.
+So the ISR/DPC buffer is 16 bytes: skip the first 2 bytes, hand the rest (report ID +
+payload) to `HidInputReport()`.
 
-## Initialisation sequence (what the driver must do)
+## Init sequence (final, hardware-confirmed values)
 
-1. **Read the HID descriptor**: write register `0x0001` (value from ACPI `_DSM`),
-   read 30 bytes. Verify `wHIDDescLength == 0x001E` and `bcdVersion == 0x0100`.
-2. **Read the report descriptor**: write `wReportDescRegister`, read
-   `wReportDescLength` bytes. It must match `captures/touchpad-rdesc.hex`.
-3. `SET_POWER(ON)` to `wCommandRegister` (argument `0x0000`).
-4. `RESET` (`0x0001`) and wait a few hundred milliseconds.
-5. Register the HID minidriver and hand it the report descriptor.
-6. On every interrupt, read `wMaxInputLength` bytes from `wInputRegister` and submit the
-   payload (first byte = report ID) with `HidInputReport()`.
+1. Read 30 bytes from `0x0001`; verify `wHIDDescLength == 0x001E`.
+2. Read 356 bytes from `0x0002`; compare against `captures/touchpad-rdesc.hex`
+   (verified: byte-identical to the debugfs capture).
+3. `SET_POWER(ON)` → `0x0008` to `0x0005`, `0x0000` to `0x0006`.
+4. `RESET` → `0x0001` to `0x0005`, then wait 100–200 ms.
+5. Register the HID minidriver and return the 356-byte descriptor.
+6. Per interrupt: read 16 bytes from `0x0003`, strip 2, submit.
 
-Note: the 2-byte length prefix returned by the device gives the *actual* size of each
-input report, so a fixed `wMaxInputLength` buffer is enough even if the field turns out
-to be larger than 14.
+Feature reports (the 128/256/650-byte vendor buffers) travel through `SET_REPORT`
+(`0x0005`) with the payload handed over through the data register `0x0006`. They are only
+needed by the ASUS/ELAN tuning utilities and can be ignored by the driver.
 
-## Open question: the HID descriptor
-
-Reading register `0x0001` from user space on this unit did **not** return a valid
-descriptor:
+## Resolved question: why the first manual probe failed
 
 ```bash
 echo i2c-ELAN1200:00 | sudo tee /sys/bus/i2c/drivers/i2c_hid_acpi/unbind
 sudo i2ctransfer -y 1 w2@0x15 0x00 0x01 r30
-0x91 0x00 0xff 0xff ... (28 more 0xff)
+0x91 0x00 0xff 0xff ... ff
 ```
 
-`0x91 0x00` is not a plausible length prefix and the payload is all `0xff`, which looks
-like an unpowered or uninitialised device. Two hypotheses:
+Unbinding `i2c_hid_acpi` runs its suspend path, which sends `SET_POWER(SLEEP)`; the pad
+then answers `0xff`. Hence two lessons now baked into the tooling:
 
-1. **The pad was asleep.** Unbinding `i2c_hid_acpi` runs its suspend path, which sends
-   `SET_POWER(SLEEP)`; the descriptor is only readable in the powered state. Fix: send
-   `RESET` (or `SET_POWER(ON)`) to the command register first, or probe **with the driver
-   still bound** so the device stays powered.
-2. **`0x0001` is not the descriptor register for this part.** Fix: scan the low registers
-   and look for the signature `1e 00 00 01`.
+* probe the descriptor **with the driver still attached** (device powered), and
+* assume **no length prefix** on descriptor reads.
 
-`tools/probe_hid_descriptor.py` covers both:
+`tools/probe_hid_descriptor.py` does both and is what produced the table above.
+
+### Repro
 
 ```bash
+cd i2c-driver
 sudo modprobe i2c-dev
-sudo python3 tools/probe_hid_descriptor.py                 # scan 0x0001..0x0006, driver bound
-sudo python3 tools/probe_hid_descriptor.py --reset         # send RESET first
-sudo python3 tools/probe_hid_descriptor.py --regs 0x0000-0x0010 --length 40
+sudo python3 tools/probe_hid_descriptor.py                 # full scan + descriptor decode
+sudo python3 tools/probe_hid_descriptor.py --regs 0x0001 -r # descriptor only
+sudo python3 tools/probe_hid_descriptor.py --report          # + report descriptor
 ```
 
-The tool prints a hexdump of every register, recognises a valid 30-byte descriptor, and
-then reads the report descriptor from the register it discovers.
+### Fallback: record what the Linux driver itself reads
 
-### Alternative: record what the Linux driver itself reads
-
-If raw reads keep failing, let `i2c_hid_acpi` do the work and trace the bus. The `i2c`
-tracepoints dump the message buffers:
+If a manual probe ever fails again, let `i2c_hid_acpi` do the work and trace the bus:
 
 ```bash
 sudo mount -t debugfs none /sys/kernel/debug
 cd /sys/kernel/debug/tracing
 sudo sh -c 'echo 1 > events/i2c/enable; echo > trace'
-
-# force a fresh probe of the pad
 echo i2c-ELAN1200:00 | sudo tee /sys/bus/i2c/drivers/i2c_hid_acpi/unbind
 echo i2c-ELAN1200:00 | sudo tee /sys/bus/i2c/drivers/i2c_hid_acpi/bind
-
 sudo cat trace | grep -iE "a015|i2c-1" | head -40
 ```
-
-Every transfer appears with its hex payload, including the HID descriptor and the report
-descriptor as read during probe. This gives the values regardless of whether the pad
-answers a manual probe.
-
-Until this is resolved, milestone M1 stays open. Everything else (report layout, I²C
-address, speed, interrupt) is already known.
 
 ## Timing notes
 
 * Report rate measured on this unit: ~143 Hz (ScanTime step of 70 units of 100 µs).
 * After `RESET`, allow at least 100–200 ms before the next command.
-* A command that returns `0` bytes or a stale buffer usually means the device is in
-  sleep: send `SET_POWER(ON)` and retry once.
+* A command that returns zeros or `0xff` usually means the device is asleep: send
+  `SET_POWER(ON)` and retry once.
