@@ -1,22 +1,23 @@
-/* elan1200_rdesc.h  —  generado desde el volcado real del equipo
- * ASUS F541UJ/X541UJ  ·  ELAN1200 (04F3:3045)  ·  I2C HID v1.00
- * 356 bytes de report descriptor, leídos del dispositivo en Linux  */
+/* elan1200_rdesc.h -- generated from a capture of this exact machine
+ * ASUS F541UJ/X541UJ - ELAN1200 (04F3:3045) - I2C HID v1.00
+ * 356-byte report descriptor, read from the device under Linux.
+ * See ../../docs/03-report-descriptor.md */
 #ifndef ELAN1200_RDESC_H
 #define ELAN1200_RDESC_H
 
-/* --- Identidad y recursos (confirmados en ACPI + Linux) --- */
-#define ELAN_I2C_ADDR            0x15u   /* 7-bit, del _CRS del DSDT */
+/* --- Identity and resources (confirmed from ACPI and Linux) --- */
+#define ELAN_I2C_ADDR            0x15u   /* 7-bit, from the DSDT _CRS */
 #define ELAN_I2C_SPEED_HZ        400000u
-#define ELAN_I2C_CLK_HZ          120000000u  /* clk del controlador SPT-LP */
+#define ELAN_I2C_CLK_HZ          120000000u  /* SPT-LP controller input clock */
 #define ELAN_PCI_DEVICE          0x9D61  /* 00:15.1 I2C1 (I2C0=9D60) */
-#define ELAN_LPSS_PRIV_OFFSET    0x200u  /* bloque privado LPSS dentro del BAR0 */
+#define ELAN_LPSS_PRIV_OFFSET    0x200u  /* LPSS private block inside BAR0 */
 #define ELAN_GSI                 109     /* Interrupt() level, active-low */
 
-/* --- HID descriptor (registro 0x0001 del protocolo HID-over-I2C) --- */
+/* --- HID descriptor (register 0x0001 of the HID-over-I2C protocol) --- */
 #define ELAN_HID_DESC_REG        0x0001u
 #define ELAN_HID_DESC_LEN        30u
 
-/* --- Tamaños máximos de report (payload sin contar el Report ID) --- */
+/* --- Maximum report payload sizes (excluding the report ID byte) --- */
 #define ELAN_RPT_IN_MOUSE_LEN    8u   /* Report ID 0x01 */
 #define ELAN_RPT_IN_TOUCH_LEN    13u  /* Report ID 0x04 */
 #define ELAN_RPT_MAX_IN_LEN      13u

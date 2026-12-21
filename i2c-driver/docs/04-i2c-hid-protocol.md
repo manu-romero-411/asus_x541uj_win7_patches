@@ -111,6 +111,27 @@ sudo python3 tools/probe_hid_descriptor.py --regs 0x0000-0x0010 --length 40
 The tool prints a hexdump of every register, recognises a valid 30-byte descriptor, and
 then reads the report descriptor from the register it discovers.
 
+### Alternative: record what the Linux driver itself reads
+
+If raw reads keep failing, let `i2c_hid_acpi` do the work and trace the bus. The `i2c`
+tracepoints dump the message buffers:
+
+```bash
+sudo mount -t debugfs none /sys/kernel/debug
+cd /sys/kernel/debug/tracing
+sudo sh -c 'echo 1 > events/i2c/enable; echo > trace'
+
+# force a fresh probe of the pad
+echo i2c-ELAN1200:00 | sudo tee /sys/bus/i2c/drivers/i2c_hid_acpi/unbind
+echo i2c-ELAN1200:00 | sudo tee /sys/bus/i2c/drivers/i2c_hid_acpi/bind
+
+sudo cat trace | grep -iE "a015|i2c-1" | head -40
+```
+
+Every transfer appears with its hex payload, including the HID descriptor and the report
+descriptor as read during probe. This gives the values regardless of whether the pad
+answers a manual probe.
+
 Until this is resolved, milestone M1 stays open. Everything else (report layout, I²C
 address, speed, interrupt) is already known.
 
