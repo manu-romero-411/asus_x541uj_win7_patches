@@ -78,7 +78,7 @@ sudo python3 tools/probe_hid_descriptor.py --input 8    # move a finger
 
 | Milestone | Goal | State |
 |---|---|---|
-| M0 | map BAR0, read `IC_COMP_TYPE` = `0x44570140` | not started |
+| M0 | map BAR0, read `IC_COMP_TYPE` = `0x44570140` | **skeleton written**, not compiled yet |
 | M1 | read the 30-byte HID descriptor from the pad | **done** (from Linux, `tools/probe_hid_descriptor.py`) |
 | M2 | read the 356-byte report descriptor and match the capture | **done** (byte-identical) |
 | M3 | receive input reports on the GSI 109 interrupt | pending |
@@ -86,7 +86,8 @@ sudo python3 tools/probe_hid_descriptor.py --input 8    # move a finger
 | M5 | `COL02` + `AsusPTPFilter.sys` -> precision gestures | pending |
 | M6 | S3 suspend/resume | pending |
 
-The protocol is fully mapped; what remains is Windows kernel code. Start with M0.
+The protocol is fully mapped; what remains is Windows kernel code. The skeleton in
+[`driver/`](driver/README.md) covers M0 to M3 and needs its first compile.
 
 ## Contributing / testing notes
 
