@@ -1,0 +1,167 @@
+/* elan1200.h -- ELAN1200 I2C-HID touchpad driver for Windows 7
+ *
+ * Stage: M0 skeleton. Binds ACPI\ELAN1200, maps the DesignWare I2C controller,
+ * initialises it, hooks the touchpad interrupt and reads input reports.
+ * The HID minidriver registration (M4) is not implemented yet.
+ *
+ * Values in this file were measured on an ASUS F541UJ. See docs/ for details.
+ */
+#ifndef _ELAN1200_H_
+#define _ELAN1200_H_
+
+#include <ntddk.h>
+#include <wdm.h>
+
+#define ELAN1200_TAG            'neLE'
+
+/* --- identity / resources (docs/01, docs/04) --- */
+#define ELAN_I2C_ADDR           0x15
+#define ELAN_HID_DESC_REG       0x0001
+#define ELAN_REPORT_DESC_REG    0x0002
+#define ELAN_INPUT_REG          0x0003
+#define ELAN_COMMAND_REG        0x0005
+#define ELAN_DATA_REG           0x0006
+#define ELAN_HID_DESC_LEN       30
+#define ELAN_MAX_INPUT_LEN      16      /* 2-byte length + report ID + payload */
+#define ELAN_RPT_DESC_LEN       356
+
+#define HIDI2C_CMD_RESET        0x0001
+#define HIDI2C_CMD_SET_POWER    0x0008
+#define HIDI2C_POWER_ON         0x0000
+#define HIDI2C_POWER_SLEEP      0x0001
+
+/* --- PCI location of the I2C controller (Sunrise Point-LP I2C1) --- */
+#define ELAN_PCI_VENDOR         0x8086
+#define ELAN_PCI_DEVICE         0x9D61
+#define ELAN_PCI_BUS            0
+#define ELAN_PCI_DEVFN          ((0x15 << 3) | 0x1)   /* 00:15.1 */
+
+/* --- DesignWare I2C registers, BAR0 relative (docs/05) --- */
+#define DW_IC_CON               0x00
+#define DW_IC_TAR               0x04
+#define DW_IC_DATA_CMD          0x10
+#define DW_IC_FS_SCL_HCNT       0x1C
+#define DW_IC_FS_SCL_LCNT       0x20
+#define DW_IC_INTR_MASK         0x30
+#define DW_IC_RAW_INTR_STAT     0x34
+#define DW_IC_RX_TL             0x38
+#define DW_IC_TX_TL             0x3C
+#define DW_IC_CLR_INTR          0x40
+#define DW_IC_CLR_TX_ABRT       0x54
+#define DW_IC_ENABLE            0x6C
+#define DW_IC_STATUS            0x70
+#define DW_IC_TXFLR             0x74
+#define DW_IC_RXFLR             0x78
+#define DW_IC_SDA_HOLD          0x7C
+#define DW_IC_TX_ABRT_SOURCE    0x80
+#define DW_IC_ENABLE_STATUS     0x9C
+#define DW_IC_COMP_PARAM_1      0xF4
+#define DW_IC_COMP_VERSION      0xF8
+#define DW_IC_COMP_TYPE         0xFC
+
+#define DW_IC_COMP_TYPE_VALUE   0x44570140
+
+/* IC_CON bits */
+#define DW_IC_CON_MASTER            0x00000001
+#define DW_IC_CON_SPEED_FAST        0x00000004
+#define DW_IC_CON_RESTART_EN        0x00000020
+#define DW_IC_CON_SLAVE_DISABLE     0x00000040
+
+/* IC_STATUS bits */
+#define DW_IC_STATUS_TFNF           0x00000002
+#define DW_IC_STATUS_TFE            0x00000004
+#define DW_IC_STATUS_RFNE           0x00000008
+#define DW_IC_STATUS_MST_ACTIVITY   0x00000020
+
+/* IC_DATA_CMD bits */
+#define DW_IC_DATA_CMD_READ         0x00000100
+#define DW_IC_DATA_CMD_STOP         0x00000200
+#define DW_IC_DATA_CMD_RESTART      0x00000400
+
+typedef struct _ELAN1200_DEVICE
+{
+    PDEVICE_OBJECT      Self;
+    PDEVICE_OBJECT      PhysicalDeviceObject;
+    PDEVICE_OBJECT      LowerDevice;
+    BOOLEAN             Started;
+    BOOLEAN             ControllerMapped;
+
+    /* DesignWare controller */
+    PVOID               Bar0;
+    ULONG               Bar0Length;
+
+    /* interrupt */
+    PKINTERRUPT         Interrupt;
+    KIRQL               IrqLevel;
+    KAFFINITY           IrqAffinity;
+    KINTERRUPT_MODE     IrqMode;
+    KINTERRUPT_POLARITY IrqPolarity;
+    BOOLEAN             IrqConnected;
+    volatile LONG       IrqCount;
+    volatile LONG       ReportCount;
+    KDPC                ReportDpc;
+    ULONG               LastReportId;
+    UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
+
+    /* polled fallback */
+    KTIMER              PollTimer;
+    KDPC                PollDpc;
+    BOOLEAN             PollingMode;
+} ELAN1200_DEVICE, *PELAN1200_DEVICE;
+
+/* --- dwi2c.c --- */
+NTSTATUS
+ElanMapController(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+VOID
+ElanUnmapController(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+NTSTATUS
+ElanControllerInit(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+NTSTATUS
+ElanI2cTransfer(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_reads_bytes_(TxLen) PUCHAR TxBuffer,
+    _In_ ULONG TxLen,
+    _Out_writes_bytes_opt_(RxLen) PUCHAR RxBuffer,
+    _In_ ULONG RxLen
+    );
+
+NTSTATUS
+ElanReadRegister(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ USHORT Register,
+    _Out_writes_bytes_(Length) PUCHAR Buffer,
+    _In_ ULONG Length
+    );
+
+NTSTATUS
+ElanWriteRegister(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ USHORT Register,
+    _In_reads_bytes_(Length) PUCHAR Buffer,
+    _In_ ULONG Length
+    );
+
+NTSTATUS
+ElanSendCommand(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ USHORT Opcode,
+    _In_ BOOLEAN HasParameter,
+    _In_ USHORT Parameter
+    );
+
+/* --- elan1200.c --- */
+VOID
+ElanReadInputReport(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+#endif /* _ELAN1200_H_ */

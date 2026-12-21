@@ -1,0 +1,52 @@
+; elan1200.inf -- ELAN1200 I2C-HID touchpad, Windows 7 x64/x86
+;
+; M0 skeleton: installs as a plain function driver on ACPI\ELAN1200 so that the
+; driver can log its resources and read the HID descriptor. Once the HID
+; minidriver registration lands (M4) this INF changes to the hidclass model.
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%PROVIDER%
+CatalogFile=elan1200.cat
+DriverVer=12/21/2026,0.0.1.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%PROVIDER%=ElanMfg,NTx86.6.1,NTamd64.6.1
+
+[ElanMfg.NTx86.6.1]
+%ELAN1200.Desc%=Elan1200_Install, ACPI\ELAN1200
+
+[ElanMfg.NTamd64.6.1]
+%ELAN1200.Desc%=Elan1200_Install, ACPI\ELAN1200
+
+[Elan1200_Install.NT]
+CopyFiles=Elan1200_CopyFiles
+
+[Elan1200_Install.NT.hw]
+AddReg=Elan1200_Hw
+
+[Elan1200_Install.NT.Services]
+AddService=elan1200,%SPSVCINST_ASSOCSERVICE%,Elan1200_Service
+
+[Elan1200_CopyFiles]
+elan1200.sys
+
+[Elan1200_Hw]
+; reserved for configuration values (e.g. force polling)
+
+[Elan1200_Service]
+DisplayName=%ELAN1200.SvcDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\elan1200.sys
+
+[Strings]
+PROVIDER="ASUS X541UJ Windows 7 patches"
+ELAN1200.Desc="ELAN1200 I2C-HID Touchpad (experimental)"
+ELAN1200.SvcDesc="ELAN1200 I2C-HID Touchpad Driver"

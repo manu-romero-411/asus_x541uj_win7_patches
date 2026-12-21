@@ -34,6 +34,7 @@ it with `IoConnectInterrupt` and does **not** need `GpioClx` or an Intel GPIO dr
 | [04 — I²C-HID protocol](docs/04-i2c-hid-protocol.md) | framing, opcodes, init sequence, open questions |
 | [05 — DesignWare I²C](docs/05-designware-i2c.md) | register map, init values, transfer algorithm |
 | [06 — Windows 7 driver design](docs/06-windows7-driver-design.md) | architecture, milestones, fallbacks |
+| [driver/README.md](driver/README.md) | the M0 skeleton: what it does, how to build and test it |
 
 ## Repository layout
 
@@ -43,6 +44,7 @@ i2c-driver/
 ├── docs/                      analysis and design documents
 ├── include/
 │   └── elan1200_rdesc.h       report descriptor + constants, ready to #include
+├── driver/                    WDM driver skeleton (M0-M3), WDK 7.1
 ├── tools/
 │   ├── probe_hid_descriptor.py    talk to the pad over /dev/i2c-* and dump descriptors
 │   ├── decode_hidraw.py           decode /dev/hidraw captures into X/Y/contact fields
@@ -76,7 +78,7 @@ sudo python3 tools/probe_hid_descriptor.py --input 8    # move a finger
 
 | Milestone | Goal | State |
 |---|---|---|
-| M0 | map BAR0, read `IC_COMP_TYPE` = `0x44570140` | not started |
+| M0 | map BAR0, read `IC_COMP_TYPE` = `0x44570140` | **skeleton written**, not compiled yet |
 | M1 | read the 30-byte HID descriptor from the pad | **done** (from Linux, `tools/probe_hid_descriptor.py`) |
 | M2 | read the 356-byte report descriptor and match the capture | **done** (byte-identical) |
 | M3 | receive input reports on the GSI 109 interrupt | pending |
@@ -84,7 +86,8 @@ sudo python3 tools/probe_hid_descriptor.py --input 8    # move a finger
 | M5 | `COL02` + `AsusPTPFilter.sys` -> precision gestures | pending |
 | M6 | S3 suspend/resume | pending |
 
-The protocol is fully mapped; what remains is Windows kernel code. Start with M0.
+The protocol is fully mapped; what remains is Windows kernel code. The skeleton in
+[`driver/`](driver/README.md) covers M0 to M3 and needs its first compile.
 
 ## Contributing / testing notes
 
