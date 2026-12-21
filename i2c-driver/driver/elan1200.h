@@ -12,6 +12,42 @@
 #include <ntddk.h>
 #include <wdm.h>
 
+/* --- SAL compatibility -------------------------------------------------
+ * WDK 7.1 (and VS2008's sal.h) only ship SAL 1.0: __in / __out / __inout.
+ * The _In_ / _Inout_ spellings arrive with WDK 8 + VS2012. Define the newer
+ * names as no-ops when the toolchain does not provide them, so the same
+ * sources build with WDK 7.1 and with a modern WDK.
+ */
+#ifndef _In_
+#define _In_
+#endif
+#ifndef _In_opt_
+#define _In_opt_
+#endif
+#ifndef _Inout_
+#define _Inout_
+#endif
+#ifndef _Out_
+#define _Out_
+#endif
+#ifndef _In_reads_bytes_
+#define _In_reads_bytes_(size)
+#endif
+#ifndef _Out_writes_bytes_
+#define _Out_writes_bytes_(size)
+#endif
+#ifndef _Out_writes_bytes_opt_
+#define _Out_writes_bytes_opt_(size)
+#endif
+
+/* --- NTSTATUS compatibility -------------------------------------------
+ * STATUS_DEVICE_HARDWARE_ERROR (0xC0000185) is the modern spelling of
+ * STATUS_IO_DEVICE_ERROR, which is the name WDK 7.1's ntstatus.h carries.
+ */
+#ifndef STATUS_DEVICE_HARDWARE_ERROR
+#define STATUS_DEVICE_HARDWARE_ERROR STATUS_IO_DEVICE_ERROR
+#endif
+
 #define ELAN1200_TAG            'neLE'
 
 /* --- identity / resources (docs/01, docs/04) --- */

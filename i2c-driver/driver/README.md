@@ -27,6 +27,7 @@ finds.
 | `dwi2c.c` | DesignWare register access, controller init, polled transfers, HID-over-I²C register and command helpers |
 | `elan1200.inf` | installs on `ACPI\ELAN1200` |
 | `sources`, `makefile` | WDK 7.1 build files |
+| `build-linux.sh` | cross-build + optional signing from Linux (verified, path C) |
 | `BUILDING.md` | how to compile, sign and install it |
 
 ## Building
@@ -38,6 +39,13 @@ cross-build) are in [BUILDING.md](BUILDING.md). Short version:
 cd i2c-driver\driver
 <path>\WinDDK\7600.16385.1\bin\setenv.bat <path>\WinDDK\7600.16385.1 fre x64 wnet
 build
+```
+
+From Linux, with the WDK 7.1 headers extracted once (no Windows needed to *build*):
+
+```bash
+pip install --no-cache-dir ziglang
+WDK_INC=~/wdk71/inc WDK_LIB=~/wdk71/lib ./build-linux.sh ~/build --sign test.key test.crt
 ```
 
 Or from a Visual Studio + WDK 10 setup, target Windows 7 x64 and build the same sources.
