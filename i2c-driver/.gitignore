@@ -1,0 +1,12 @@
+*.o
+*.obj
+*.sys
+*.pdb
+*.ilk
+*.exe
+*.dll
+build/
+out/
+*.log
+move.bin
+__pycache__/
