@@ -2,16 +2,17 @@
 
 Three ways to get a `.sys` out of this folder. Short version:
 
-| Path | Where you build | Effort | Recommendation |
+| Path | Where you build | Effort | Status |
 |---|---|---|---|
-| **A** | Windows 7 itself, with WDK 7.1 | 20 min, one download | **recommended** |
-| **B** | Windows 7/10 VM on the Linux box, WDK 7.1 | 40 min | good if you want the test machine clean |
-| **C** | Linux, clang-cl + lld + WDK headers | hours, experimental | only if you enjoy it |
+| **A** | Windows 7 itself, with WDK 7.1 | 20 min, one download | documented, not run here (no Windows host) |
+| **B** | Windows 7/10 VM on the Linux box, WDK 7.1 | 40 min | documented, not run here |
+| **C** | Linux, zig (clang + lld-link) + WDK 7.1 headers | ~10 min once the headers are extracted | **verified: produces a valid x64 driver** |
 
-A Windows kernel driver cannot be built with the plain Linux toolchain: it needs the WDK
+A Windows kernel driver cannot be built with a plain Linux C compiler: it needs the WDK
 headers (`ntddk.h`, `wdm.h`), the kernel import libraries (`ntoskrnl.lib`, `hal.lib`) and a
-PE linker that understands `/DRIVER` and `SUBSYSTEM:NATIVE`. You also need Windows anyway
-to load, sign and debug the result, so path A is the shortest route.
+PE linker that understands `/DRIVER` and `SUBSYSTEM:NATIVE`. Path C supplies all three
+without Windows (see below); the *result* still has to be signed and loaded on the target
+machine, so Windows is still in the loop for testing.
 
 ---
 
@@ -147,72 +148,125 @@ Note: a Windows 10 VM with **WDK 10 + Visual Studio** also works and targets Win
 
 ---
 
-## Path C — Linux cross-build (experimental)
+## Path C — Linux cross-build (verified)
 
-Possible, because a driver is just a PE/COFF image. It needs:
+A Windows kernel driver is just a PE32+ image, so it can be produced on Linux. This
+path is **verified with this exact source tree**: it produces a 11,776-byte
+`elan1200.sys` (13,392 bytes once signed) whose PE header reads *machine x86_64,
+PE32+, subsystem NATIVE*, three sections (`.text`, `.rdata`, `.pdata`) and whose
+import table contains only `ntoskrnl.exe` and `HAL.dll`.
 
-1. **WDK 7.1 headers and import libraries.** They live inside the ISO as MSI + CAB pairs:
+Toolchain: **zig 0.17** (bundles clang 22 and `lld-link`) plus the WDK 7.1
+headers/libraries from the ISO. No Windows, no Visual Studio, no LLVM install.
 
-   * `WDK\headers.msi` + `WDK\headers_cab001.cab`
-   * `WDK\libs_x64fre.msi` + `WDK\libs_x64fre_cab001.cab`
-   * `WDK\buildtools_x64fre.msi` (optional: `stampinf`, `inf2cat`)
+### 1. Extract the WDK 7.1 headers and libraries (once)
 
-   Extract without Windows:
+The payload is inside MSI→CAB pairs that use **LZX** compression, so `cabarchive`
+cannot read them; 7-Zip 23 can.
 
-   ```bash
-   pip install pycdlib cabarchive
-   # pull the .cab files out of the ISO
-   python3 - <<'EOF'
-   import pycdlib
-   iso = pycdlib.PyCdlib(); iso.open("wdk71.iso")
-   for f in ("headers_cab001.cab", "libs_x64fre_cab001.cab"):
-       iso.get_file_from_iso(open(f, "wb"), iso_path="/WDK/" + f)
-   iso.close()
-   EOF
-   cabarchive -x headers_cab001.cab -d wdk/inc
-   cabarchive -x libs_x64fre_cab001.cab -d wdk/lib
-   ```
+```bash
+mkdir -p ~/wdk71 && cd ~/wdk71
+pip install --no-cache-dir pycdlib
+curl -sLO https://www.7-zip.org/a/7z2301-linux-x64.tar.xz
+tar xf 7z2301-linux-x64.tar.xz           # unpacks the "7zz" binary
+./7zz x -y en_windows_driver_kit_version_7.1.0_x86_x64_ia64_dvd_496758.iso WDK/headers_cab001.cab WDK/libs_x64fre_cab001.cab
 
-   You should end up with `wdk/inc/ntddk.h`, `wdk/inc/wdm.h` and
-   `wdk/lib/win7/amd64/ntoskrnl.lib`.
+mkdir -p inc lib
+./7zz x -y -oinc WDK/headers_cab001.cab
+./7zz x -y -olib WDK/libs_x64fre_cab001.cab
+```
 
-2. **clang + lld** (clang-cl mode). Any recent LLVM works:
+The CABs store mangled names (`_ntddk.h_00357`). Restore them:
 
-   ```bash
-   clang-cl --target=x86_64-pc-windows-msvc /kernel /GS- /Gs- /c \
-       /I wdk/inc /I wdk/inc/ddk /I ../include \
-       /Foelan1200.obj elan1200.c
-   ```
+```bash
+python3 - <<'EOF'
+import os, re, collections
+pat = re.compile(r"^_(.+)_\d{5}$")
+for d in ("inc", "lib"):
+    seen = collections.Counter()
+    for f in os.listdir(d):
+        m = pat.match(f)
+        if not m:
+            continue
+        name = m.group(1)
+        seen[name] += 1
+        if seen[name] > 1:                      # collisions get a ~N suffix
+            stem, dot, ext = name.partition(".")
+            name = f"{stem}~{seen[name]}{dot}{ext}"
+        os.rename(os.path.join(d, f), os.path.join(d, name))
+    print(d, len(os.listdir(d)), "files")
+EOF
+```
 
-3. **Link** with `lld-link`:
+You must end up with `inc/ntddk.h`, `inc/wdm.h`, `inc/ntstatus.h`, `lib/ntoskrnl.lib`,
+`lib/hal.lib` and `lib/BufferOverflowK.lib`.
 
-   ```bash
-   lld-link /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /MACHINE:X64 \
-       /NODEFAULTLIB /OUT:elan1200.sys \
-       elan1200.obj dwi2c.obj \
-       wdk/lib/win7/amd64/ntoskrnl.lib wdk/lib/win7/amd64/hal.lib \
-       wdk/lib/win7/amd64/bufferoverflowk.lib
-   ```
+### 2. Build
 
-4. **Sign** from Linux with `osslsigncode` (SHA-1 keeps Windows 7 happy):
+```bash
+pip install --no-cache-dir ziglang
+export WDK_INC=~/wdk71/inc WDK_LIB=~/wdk71/lib
+./build-linux.sh ~/build            # add --sign key.pem cert.pem to also sign
+```
 
-   ```bash
-   openssl req -x509 -newkey rsa:2048 -keyout test.key -out test.crt -days 3650 \
-       -subj "/CN=ELAN1200 test" -nodes
-   osslsigncode sign -certs test.crt -key test.key -n "ELAN1200 test" \
-       -in elan1200.sys -out elan1200.signed.sys
-   cp elan1200.signed.sys elan1200.sys
-   ```
+`build-linux.sh` does four things: creates the lowercase include aliases Windows
+takes for granted, compiles both `.c` files with `zig clang`, links with
+`zig lld-link`, and re-parses the resulting PE to check it is a native x64 driver.
+The equivalent hand-typed command is:
 
-Honest caveats:
+```bash
+Z=$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))')
+"$Z" clang -target x86_64-pc-windows-msvc -c -o elan1200.obj \
+    -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fms-extensions \
+    -D_AMD64_ -DAMD64 -D_WIN64 -D_WIN32 -I ~/wdk71/inc elan1200.c
+"$Z" lld-link /NODEFAULTLIB /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /MACHINE:X64 \
+    /DYNAMICBASE:NO /NXCOMPAT:NO /HIGHENTROPYVA:NO /OPT:REF /RELEASE \
+    /OUT:elan1200.sys elan1200.obj dwi2c.obj \
+    ~/wdk71/lib/ntoskrnl.lib ~/wdk71/lib/hal.lib ~/wdk71/lib/BufferOverflowK.lib
+```
 
-* `/ENTRY:DriverEntry` skips the compiler's GS entry stub; `/GS-` makes that consistent.
-  Some builds prefer `GsDriverEntry` + `bufferoverflowk.lib`.
-* Expect a session of header and linker flag fighting: mixing a 2009 SDK with a 2024
-  clang works, but the odd `#pragma` may need `-Wno-` flags.
-* The signed driver still has to be tested with `testsigning on` on Windows, so you never
-  escape Windows entirely.
-* This pipeline is **not verified in this repository**. Path A is.
+### 3. Two incompatibilities this path exposes (already handled in `elan1200.h`)
+
+* **WDK 7.1 ships SAL 1.0.** Only `__in`/`__out`/`__inout` exist, so `_In_`,
+  `_Inout_`, `_In_reads_bytes_`… are undefined. `elan1200.h` defines them as
+  no-ops when they are missing, which keeps the source identical for WDK 7.1
+  and for a modern WDK.
+* **`STATUS_DEVICE_HARDWARE_ERROR` does not exist in 7.1.** The same value
+  (`0xC0000185`) is called `STATUS_IO_DEVICE_ERROR` there; the header aliases it.
+
+### 4. Sign it from Linux
+
+`tools/authenticode_sign.py` builds the Authenticode blob itself (SHA-1 file
+digest, RSA PKCS#1 v1.5, `SpcIndirectDataContent`), because neither `signtool`
+nor `osslsigncode` is available here:
+
+```bash
+pip install --no-cache-dir cryptography
+openssl req -x509 -newkey rsa:2048 -nodes -keyout test.key -out test.crt \
+    -days 3650 -subj "/CN=ELAN1200 test"
+./build-linux.sh ~/build --sign test.key test.crt
+```
+
+Then, on the Windows 7 machine: double-click `test.crt` → *Install Certificate* →
+*Trusted Root Certification Authorities* (and *Trusted Publishers*), reboot with
+`testsigning on`. `certutil -verify -urlfetch elan1200.sys` shows what Windows thinks.
+
+If you do have `osslsigncode`, it works too and is simpler to trust:
+`osslsigncode sign -certs test.crt -key test.key -h sha1 -in elan1200.sys -out out.sys`.
+
+### Honest caveats
+
+* `/ENTRY:DriverEntry` skips the compiler's GS stub; we compile with
+  `-fno-stack-protector` so that no `__security_cookie` reference is emitted.
+  Path A uses `GsDriverEntry` + `bufferoverflowk.lib` instead.
+* Relocations are stripped (drivers are mapped at their preferred base) — that is
+  what `/DRIVER` does, and the PE has no `.reloc` section by design.
+* A test signature is not a production signature: Windows 7 boots with driver
+  signature enforcement on, so the target machine needs `testsigning on` for this
+  cross-built binary, exactly like a WDK 7.1 build would.
+* Only `elan1200.sys` is cross-built. A `.cat` catalog (`inf2cat`) still needs
+  `buildtools_x64fre.msi` and Windows; the INF therefore ships without one and
+  relies on the embedded signature of the `.sys`.
 
 ---
 
