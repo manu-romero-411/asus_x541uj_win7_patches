@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "win7-acpi-ddb-patch"
+version = "1.0.0"
+description = "Auditable test patch and embedded signing tool for two exact Windows 7 SP1 ACPI builds"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: System :: Operating System",
+]
+
+[project.scripts]
+acpi-ddb-patch = "acpi_patch:main"
+
+[tool.setuptools]
+py-modules = ["acpi_patch"]

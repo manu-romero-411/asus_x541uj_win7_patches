@@ -10,13 +10,14 @@ any of it.
 
 | Folder | What it covers |
 |---|---|
+| [`acpi_driver/`](acpi_driver/README.md) | Windows 7 SP1 `acpi.sys` DDB patch and embedded test-signing tool for x86/x64; x64 boot was reported working, x86 is not hardware-tested. |
 | [`i2c-driver/`](i2c-driver/README.md) | Intel Sunrise Point-LP I²C and the **ELAN1200** I²C-HID touchpad on Windows 7: hardware inventory, ACPI analysis, reverse engineering notes and a driver design. |
 
 ## Status
 
 | Component | State |
 |---|---|
-| `acpi.sys` patch to boot Windows 7 | done, works (documented separately) |
+| `acpi.sys` patch to boot Windows 7 | x64 works; x86 tooling included but not hardware-tested ([details](acpi_driver/README.md)) |
 | Graphics / chipset / USB | works with vendor drivers |
 | **ELAN1200 touchpad** | **not working**: Windows 7 has no I²C-HID stack (SpbCx / GpioClx / `hidi2c.sys` are Windows 8+) |
 

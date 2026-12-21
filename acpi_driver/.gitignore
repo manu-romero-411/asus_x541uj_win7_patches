@@ -1,0 +1,24 @@
+# Never commit Microsoft binaries or local signing material
+*.sys
+*.key
+*.pem
+*.pfx
+*.p12
+*.csr
+*.cer
+inputs/
+private/
+dist/
+*.zip
+
+# Python and editor artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+build/
+.idea/
+.vscode/
+.DS_Store
