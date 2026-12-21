@@ -27,8 +27,12 @@ finds.
 | `dwi2c.c` | DesignWare register access, controller init, polled transfers, HID-over-I²C register and command helpers |
 | `elan1200.inf` | installs on `ACPI\ELAN1200` |
 | `sources`, `makefile` | WDK 7.1 build files |
+| `BUILDING.md` | how to compile, sign and install it |
 
-## Building (WDK 7.1)
+## Building
+
+Full instructions for all three routes (Windows + WDK 7.1, Windows VM, Linux
+cross-build) are in [BUILDING.md](BUILDING.md). Short version:
 
 ```bat
 cd i2c-driver\driver
