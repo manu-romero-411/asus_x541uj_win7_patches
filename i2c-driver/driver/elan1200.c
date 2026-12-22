@@ -1051,6 +1051,12 @@ static const ELAN_MOUSECLASS_BUILD g_MouseClassBuilds[] = {
      * Filled in from the identity this driver reports and the matching
      * public symbols. Until then there is no entry and nothing is called.
      */
+    /* Windows 7 SP1 x64, the build this laptop runs (reported by v35):
+     * image 6.1.7601, timestamp 0x4a5bc116, size 0xf000, pdb guid
+     * 99914d35-0273-4f94-9aa3-f7971a52095f age 1, taken from Microsoft's
+     * public symbols. MouseClassServiceCallback sits at .text + 0x1858.
+     */
+    { 0x4A5BC116, 0xF000, 0x2858 },
     { 0, 0, 0 }
 };
 
@@ -1194,6 +1200,19 @@ ElanReportMouseClassImage(
         if (g_MouseClassBuilds[i].TimeDateStamp == nt->FileHeader.TimeDateStamp &&
             g_MouseClassBuilds[i].SizeOfImage == nt->OptionalHeader.SizeOfImage)
         {
+            UCHAR prologue = base[g_MouseClassBuilds[i].ServiceRva];
+
+            /* 0xCC is padding between functions and 0x00 is not code. If the
+             * first byte looks like either, the RVA does not point at a
+             * function here and nothing gets called.
+             */
+            if (prologue == 0xCC || prologue == 0x00)
+            {
+                DbgPrint("ELAN1200: service RVA 0x%lx starts with 0x%02x, refused\n",
+                         g_MouseClassBuilds[i].ServiceRva, prologue);
+                return;
+            }
+
             Device->ClassDeviceObject = ClassDevice;
             Device->ClassService = base + g_MouseClassBuilds[i].ServiceRva;
             Device->MouseConnected = TRUE;
@@ -1437,7 +1456,11 @@ ElanInjectMouse(
     ((VOID (*)(PDEVICE_OBJECT, PMOUSE_INPUT_DATA, PMOUSE_INPUT_DATA, PULONG))
      Device->ClassService)(classDevice, &data, &data + 1, &consumed);
 
-    InterlockedIncrement(&Device->Injected);
+    if (InterlockedIncrement(&Device->Injected) == 1)
+    {
+        DbgPrint("ELAN1200: first injection accepted: dx %ld dy %ld buttons 0x%04x\n",
+                 DeltaX, DeltaY, Buttons);
+    }
 }
 
 /* Turns a touch report into pointer movement. Tap and move use the same path:
