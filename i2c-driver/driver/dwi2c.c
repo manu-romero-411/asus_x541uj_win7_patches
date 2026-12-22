@@ -482,7 +482,10 @@ ElanI2cTransfer(
         status = DwWaitStatus(Device, DW_IC_STATUS_TFNF, TRUE);
         if (!NT_SUCCESS(status))
         {
-            DbgPrint("ELAN1200: TX FIFO timeout at byte %lu\n", i);
+            if (!Device->Quiet)
+            {
+                DbgPrint("ELAN1200: TX FIFO timeout at byte %lu\n", i);
+            }
             return status;
         }
 
@@ -510,7 +513,10 @@ ElanI2cTransfer(
         status = DwWaitStatus(Device, DW_IC_STATUS_RFNE, TRUE);
         if (!NT_SUCCESS(status))
         {
-            DbgPrint("ELAN1200: RX timeout at byte %lu of %lu\n", i, RxLen);
+            if (!Device->Quiet)
+            {
+                DbgPrint("ELAN1200: RX timeout at byte %lu of %lu\n", i, RxLen);
+            }
             return status;
         }
 
@@ -529,7 +535,7 @@ ElanI2cTransfer(
         /* Polling a device that has nothing to say produces NAKs; log the
          * first few and then one in a hundred so the log stays readable.
          */
-        if ((InterlockedIncrement(&Device->AbortCount) % 100) == 1)
+        if (!Device->Quiet && (InterlockedIncrement(&Device->AbortCount) % 100) == 1)
         {
             DbgPrint("ELAN1200: transfer aborted (%ld so far), TX_ABRT_SOURCE 0x%08lx\n",
                      Device->AbortCount, abort);
@@ -546,6 +552,59 @@ ElanI2cTransfer(
  * descriptor register is the cheapest check that also verifies the frame
  * (0x1E 0x00 length header).
  */
+
+/* Back to a known state between probes: a slave that was left mid-transaction
+ * makes every following transfer fail, and the master keeps its own state.
+ */
+static VOID
+ElanControllerReset(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    DwWrite(Device, DW_IC_ENABLE, 0);
+    (VOID)DwWaitStatus(Device, DW_IC_STATUS_MST_ACTIVITY, FALSE);
+    DwRead(Device, DW_IC_CLR_INTR);
+    DwRead(Device, DW_IC_CLR_TX_ABRT);
+    KeStallExecutionProcessor(500);
+    DwWrite(Device, DW_IC_ENABLE, 1);
+    KeStallExecutionProcessor(500);
+}
+
+/* Which addresses acknowledge on this bus. One byte read, no register write:
+ * the answer to "is anybody home" and the only thing needed to tell a pad that
+ * answers a different question from a bus with nothing on it.
+ */
+VOID
+ElanScanBus(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG address;
+    ULONG found = 0;
+    UCHAR byte;
+
+    Device->Quiet = TRUE;
+
+    for (address = 0x08; address <= 0x77; address++)
+    {
+        Device->SlaveAddress  = (USHORT)address;
+        Device->RegisterFrame = ELAN_FRAME_NONE;
+        byte = 0;
+
+        if (NT_SUCCESS(ElanI2cTransfer(Device, NULL, 0, &byte, 1)))
+        {
+            DbgPrint("ELAN1200: i2c 0x%02lx answers (0x%02x)\n", address, byte);
+            found++;
+        }
+    }
+
+    Device->Quiet = FALSE;
+    Device->SlaveAddress  = ELAN_I2C_ADDR;
+    Device->RegisterFrame = ELAN_FRAME_LE16;
+
+    DbgPrint("ELAN1200: bus scan finished, %lu device(s) acknowledged\n", found);
+}
+
 static const char *
 ElanFrameName(
     _In_ UCHAR Frame
@@ -556,6 +615,7 @@ ElanFrameName(
     case ELAN_FRAME_LE16: return "reg16 le";
     case ELAN_FRAME_BE16: return "reg16 be";
     case ELAN_FRAME_BYTE: return "reg8";
+    case ELAN_FRAME_LE16_STOP: return "reg16 le+stop";
     default:              return "bare read";
     }
 }
@@ -566,9 +626,10 @@ ElanProbeAddresses(
     )
 {
     static const USHORT addresses[] = { ELAN_I2C_ADDR, ELAN_I2C_ADDR_ALT };
-    static const UCHAR  frames[]    = { ELAN_FRAME_LE16, ELAN_FRAME_BE16,
-                                        ELAN_FRAME_BYTE, ELAN_FRAME_NONE };
-    UCHAR probe[8];
+    static const UCHAR  frames[]    = { ELAN_FRAME_LE16, ELAN_FRAME_LE16_STOP,
+                                        ELAN_FRAME_BE16, ELAN_FRAME_BYTE,
+                                        ELAN_FRAME_NONE };
+    UCHAR probe[30];
     ULONG a;
     ULONG f;
 
@@ -577,6 +638,8 @@ ElanProbeAddresses(
         for (f = 0; f < RTL_NUMBER_OF(frames); f++)
         {
             NTSTATUS status;
+
+            ElanControllerReset(Device);
 
             Device->SlaveAddress  = addresses[a];
             Device->RegisterFrame = frames[f];
@@ -587,10 +650,15 @@ ElanProbeAddresses(
 
             if (NT_SUCCESS(status))
             {
-                DbgPrint("ELAN1200: 0x%02x %s -> %02x %02x %02x %02x %02x %02x %02x %02x\n",
-                         addresses[a], ElanFrameName(frames[f]),
-                         probe[0], probe[1], probe[2], probe[3],
-                         probe[4], probe[5], probe[6], probe[7]);
+                DbgPrint("ELAN1200: 0x%02x %s ->\n", addresses[a], ElanFrameName(frames[f]));
+                DbgPrint("ELAN1200:    %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                         probe[0], probe[1], probe[2], probe[3], probe[4],
+                         probe[5], probe[6], probe[7], probe[8], probe[9],
+                         probe[10], probe[11], probe[12], probe[13], probe[14]);
+                DbgPrint("ELAN1200:    %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                         probe[15], probe[16], probe[17], probe[18], probe[19],
+                         probe[20], probe[21], probe[22], probe[23], probe[24],
+                         probe[25], probe[26], probe[27], probe[28], probe[29]);
 
                 if (probe[0] == 0x1E && probe[1] == 0x00)
                 {
@@ -605,7 +673,7 @@ ElanProbeAddresses(
                          addresses[a], ElanFrameName(frames[f]), status);
             }
 
-            KeStallExecutionProcessor(2000);
+            KeStallExecutionProcessor(5000);
         }
     }
 
@@ -637,6 +705,21 @@ ElanReadRegister(
 
     case ELAN_FRAME_NONE:
         return ElanI2cTransfer(Device, NULL, 0, Buffer, Length);
+
+    case ELAN_FRAME_LE16_STOP:
+    {
+        NTSTATUS status;
+
+        reg[0] = (UCHAR)(Register & 0xFF);
+        reg[1] = (UCHAR)(Register >> 8);
+        status = ElanI2cTransfer(Device, reg, 2, NULL, 0);
+        if (!NT_SUCCESS(status))
+        {
+            return status;
+        }
+        KeStallExecutionProcessor(500);
+        return ElanI2cTransfer(Device, NULL, 0, Buffer, Length);
+    }
 
     default:
         reg[0] = (UCHAR)(Register & 0xFF);

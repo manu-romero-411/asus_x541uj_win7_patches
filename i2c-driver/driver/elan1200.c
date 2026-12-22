@@ -660,6 +660,10 @@ ElanBringUp(
      */
     KeStallExecutionProcessor(50000);       /* 50 ms */
 
+    /* What is really on this bus: one line per address that acknowledges. */
+    ElanScanBus(Device);
+    KeStallExecutionProcessor(5000);
+
     /* --- M0b: is the pad really behind this controller? --- */
     status = ElanProbeAddresses(Device);
     if (!NT_SUCCESS(status))

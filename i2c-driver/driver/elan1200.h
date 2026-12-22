@@ -103,6 +103,7 @@
 #define ELAN_FRAME_BE16         1
 #define ELAN_FRAME_BYTE         2
 #define ELAN_FRAME_NONE         3
+#define ELAN_FRAME_LE16_STOP    4   /* write with stop, then a separate read */
 
 /* --- DesignWare I2C registers, BAR0 relative (docs/05) --- */
 #define DW_IC_CON               0x00
@@ -170,6 +171,7 @@ typedef struct _ELAN1200_DEVICE
     /* I2C slave in use (probed at start) */
     USHORT              SlaveAddress;
     UCHAR               RegisterFrame;      /* ELAN_FRAME_xxx */
+    BOOLEAN             Quiet;              /* no per-byte error spam */
 
     /* interrupt */
     PKINTERRUPT         Interrupt;
@@ -192,6 +194,11 @@ typedef struct _ELAN1200_DEVICE
 } ELAN1200_DEVICE, *PELAN1200_DEVICE;
 
 /* --- dwi2c.c --- */
+VOID
+ElanScanBus(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
 ULONG
 ElanPciReadId(
     _In_ ULONG DevFn
