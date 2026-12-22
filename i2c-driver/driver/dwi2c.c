@@ -54,6 +54,71 @@ DwWaitStatus(
     return STATUS_IO_TIMEOUT;
 }
 
+
+/* ------------------------------------------------------- PCI config space
+ *
+ * HalGetBusDataByOffset is not supported on 64-bit Windows: on the target it
+ * returns a short count (2) and no access happens at all, which is why the
+ * legacy bring-up kept reporting "PCI config read failed". Configuration
+ * mechanism #1 (0xCF8/0xCFC) does answer for bus 0 on every Intel chipset, and
+ * the LPSS I2C controllers are always on bus 0.
+ *
+ * clang does not inline __inl/__outl for the Windows x64 target, so the two
+ * instructions come from pio_x64.s (the MSVC/WDK path uses the intrinsics).
+ */
+#define ELAN_PCI_CFG_ADDRESS    0x0CF8
+#define ELAN_PCI_CFG_DATA       0x0CFC
+#define ELAN_PCI_CFG_ENABLE     0x80000000UL
+
+#if defined(__clang__)
+unsigned long ElanPortInLong(unsigned short Port);
+void ElanPortOutLong(unsigned short Port, unsigned long Value);
+#define ELAN_PORT_IN(Port)              ElanPortInLong(Port)
+#define ELAN_PORT_OUT(Port, Value)      ElanPortOutLong((Port), (Value))
+#else
+#include <intrin.h>
+#define ELAN_PORT_IN(Port)              __indword(Port)
+#define ELAN_PORT_OUT(Port, Value)      __outdword((Port), (Value))
+#endif
+
+static ULONG
+ElanPciCfgReadDword(
+    _In_ ULONG DevFn,
+    _In_ ULONG Offset
+    )
+{
+    ELAN_PORT_OUT(ELAN_PCI_CFG_ADDRESS,
+                  ELAN_PCI_CFG_ENABLE | (ELAN_PCI_BUS << 16) |
+                  (DevFn << 8) | (Offset & 0xFC));
+    return (ULONG)ELAN_PORT_IN(ELAN_PCI_CFG_DATA);
+}
+
+static VOID
+ElanPciCfgWriteDword(
+    _In_ ULONG DevFn,
+    _In_ ULONG Offset,
+    _In_ ULONG Value
+    )
+{
+    ELAN_PORT_OUT(ELAN_PCI_CFG_ADDRESS,
+                  ELAN_PCI_CFG_ENABLE | (ELAN_PCI_BUS << 16) |
+                  (DevFn << 8) | (Offset & 0xFC));
+    ELAN_PORT_OUT(ELAN_PCI_CFG_DATA, Value);
+}
+
+/* Vendor:device of a bus-0 slot, or 0 when nothing answers. Used by the legacy
+ * path to print what is actually there instead of guessing.
+ */
+ULONG
+ElanPciReadId(
+    _In_ ULONG DevFn
+    )
+{
+    ULONG id = ElanPciCfgReadDword(DevFn, 0x00);
+
+    return (id == 0xFFFFFFFFUL) ? 0 : id;
+}
+
 /* Map BAR0 of the DesignWare controller.
  *
  * Two ways in:
@@ -99,44 +164,56 @@ ElanMapController(
     }
 
     {
-        PCI_COMMON_CONFIG config;
-        ULONG bytesRead;
+        ULONG id;
+        ULONG command;
         ULONG bar0;
 
-        RtlZeroMemory(&config, sizeof(config));
-        bytesRead = HalGetBusDataByOffset(PCIConfiguration,
-                                          ELAN_PCI_BUS,
-                                          Device->PciDevFn,
-                                          &config,
-                                          0,
-                                          sizeof(config));
+        Device->Bar0Length = 0x1000;
 
-        if (bytesRead < FIELD_OFFSET(PCI_COMMON_CONFIG, u.type0.BaseAddresses[0]) + sizeof(ULONG))
+        id = ElanPciCfgReadDword(Device->PciDevFn, 0x00);
+        if (id == 0 || id == 0xFFFFFFFFUL)
         {
-            DbgPrint("ELAN1200: PCI config read failed (%lu bytes)\n", bytesRead);
+            DbgPrint("ELAN1200: nothing at 00:%02x.%x (config read 0x%08lx)\n",
+                     (Device->PciDevFn >> 3) & 0x1F, Device->PciDevFn & 0x7, id);
             return STATUS_DEVICE_NOT_CONNECTED;
         }
 
-        if (config.VendorID != ELAN_PCI_VENDOR)
-        {
-            DbgPrint("ELAN1200: unexpected PCI vendor %04x at 00:%02x.%x\n",
-                     config.VendorID, (Device->PciDevFn >> 3) & 0x1F,
-                     Device->PciDevFn & 0x7);
-            return STATUS_DEVICE_NOT_CONNECTED;
-        }
-
-        DbgPrint("ELAN1200: PCI %04x:%04x at 00:%02x.%x\n",
-                 config.VendorID, config.DeviceID,
+        DbgPrint("ELAN1200: PCI %04lx:%04lx at 00:%02x.%x\n",
+                 id & 0xFFFF, id >> 16,
                  (Device->PciDevFn >> 3) & 0x1F, Device->PciDevFn & 0x7);
 
-        bar0 = config.u.type0.BaseAddresses[0] & ~0xFUL;
-        if (bar0 == 0 || bar0 == 0xFFFFFFFF)
+        if ((id & 0xFFFF) != ELAN_PCI_VENDOR)
+        {
+            DbgPrint("ELAN1200: unexpected PCI vendor %04lx at 00:%02x.%x\n",
+                     id & 0xFFFF,
+                     (Device->PciDevFn >> 3) & 0x1F, Device->PciDevFn & 0x7);
+            return STATUS_DEVICE_NOT_CONNECTED;
+        }
+
+        if ((id >> 16) != Device->PciDeviceId)
+        {
+            DbgPrint("ELAN1200: device %04lx where %04lx was expected, carrying on\n",
+                     id >> 16, Device->PciDeviceId);
+        }
+
+        /* Without memory decode set, every read of BAR0 returns all ones. */
+        command = ElanPciCfgReadDword(Device->PciDevFn, 0x04);
+        DbgPrint("ELAN1200: PCI command 0x%04lx, BAR0 0x%08lx\n",
+                 command & 0xFFFF,
+                 ElanPciCfgReadDword(Device->PciDevFn, 0x10));
+        if ((command & 0x0002) == 0)
+        {
+            ElanPciCfgWriteDword(Device->PciDevFn, 0x04, command | 0x0002);
+            DbgPrint("ELAN1200: memory decode was off, enabled\n");
+        }
+
+        bar0 = ElanPciCfgReadDword(Device->PciDevFn, 0x10) & ~0xFUL;
+        if (bar0 == 0 || bar0 == 0xFFFFFFF0UL)
         {
             DbgPrint("ELAN1200: BAR0 not assigned (0x%08lx)\n", bar0);
             return STATUS_DEVICE_NOT_CONNECTED;
         }
 
-        Device->Bar0Length = 0x1000;
         phys.QuadPart = (LONGLONG)bar0;
 
         Device->Bar0 = MmMapIoSpace(phys, Device->Bar0Length, MmNonCached);
@@ -147,8 +224,8 @@ ElanMapController(
         }
 
         Device->ControllerMapped = TRUE;
-        DbgPrint("ELAN1200: BAR0 0x%08lx mapped at %p [from config space]\n",
-                 bar0, Device->Bar0);
+        DbgPrint("ELAN1200: BAR0 0x%08lx (%lu bytes) mapped at %p [from config space]\n",
+                 bar0, Device->Bar0Length, Device->Bar0);
     }
 
     status = STATUS_SUCCESS;
@@ -205,6 +282,11 @@ ElanControllerInit(
         DbgPrint("ELAN1200: LPSS priv 0x%03x = 0x%08lx, resets 0x%03x = 0x%08lx\n",
                  LPSS_PRIV_BASE, DwRead(Device, LPSS_PRIV_BASE),
                  LPSS_PRIV_RESETS, DwRead(Device, LPSS_PRIV_RESETS));
+        if (Device->Bar0Length >= 0x808)
+        {
+            DbgPrint("ELAN1200: LPSS also at 0x800 = 0x%08lx, 0x804 = 0x%08lx\n",
+                     DwRead(Device, 0x800), DwRead(Device, 0x804));
+        }
     }
 
     DwWrite(Device, DW_IC_ENABLE, 0);

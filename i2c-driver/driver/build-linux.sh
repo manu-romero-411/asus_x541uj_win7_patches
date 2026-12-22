@@ -93,6 +93,8 @@ echo "[cc] elan1200.c"
 "$ZIG" clang "${CFLAGS[@]}" -c -o elan1200.obj "$here/elan1200.c"
 echo "[cc] dwi2c.c"
 "$ZIG" clang "${CFLAGS[@]}" -c -o dwi2c.obj "$here/dwi2c.c"
+echo "[as] pio_x64.s"
+"$ZIG" clang -target x86_64-pc-windows-msvc -c -o pio.obj "$here/pio_x64.s"
 
 # --- 3. link ----------------------------------------------------------------
 # /DRIVER + /SUBSYSTEM:NATIVE => PE32+ image with subsystem 1 (native/driver).
@@ -105,7 +107,7 @@ echo "[link] elan1200.sys"
 "$ZIG" lld-link \
     /NODEFAULTLIB /DLL /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /MACHINE:X64 \
     /OPT:REF /RELEASE \
-    /OUT:elan1200.sys elan1200.obj dwi2c.obj \
+    /OUT:elan1200.sys elan1200.obj dwi2c.obj pio.obj \
     "$WDK_LIB/ntoskrnl.lib" "$WDK_LIB/hal.lib" "$WDK_LIB/BufferOverflowK.lib"
 
 # --- 4. sanity check --------------------------------------------------------

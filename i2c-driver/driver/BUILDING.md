@@ -320,3 +320,20 @@ Two consequences for this build:
   invalidates it. Reference values: Sysmon 0x3edd8, NotMyFault 0x1289e, and
   the check must pass for the two of them with the same algorithm, otherwise
   the algorithm is wrong.
+
+## PCI configuration space on x64
+
+`HalGetBusDataByOffset` is not supported on 64-bit Windows: on the target it
+returned a short count (2 bytes) and no access took place, so the legacy path
+never learned which device was at `00:15.1` nor where BAR0 was. Configuration
+mechanism #1 (`0xCF8` address / `0xCFC` data) answers for bus 0 on every Intel
+chipset, which is where the LPSS I2C controllers live.
+
+clang does not inline `__inl`/`__outl` for the Windows x64 target - it emits
+calls to compiler-rt helpers (`__inl`, `__outl`) that a freestanding driver
+does not link against - so `pio_x64.s` spells the two instructions out. The
+MSVC/WDK path uses the `__indword`/`__outdword` intrinsics instead.
+
+The driver also sets the memory-decode bit of the PCI command register before
+touching BAR0, because a BIOS that left it clear makes every read return all
+ones.

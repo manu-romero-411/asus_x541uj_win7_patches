@@ -171,6 +171,11 @@ typedef struct _ELAN1200_DEVICE
 } ELAN1200_DEVICE, *PELAN1200_DEVICE;
 
 /* --- dwi2c.c --- */
+ULONG
+ElanPciReadId(
+    _In_ ULONG DevFn
+    );
+
 NTSTATUS
 ElanMapController(
     _Inout_ PELAN1200_DEVICE Device

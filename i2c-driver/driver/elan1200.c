@@ -141,6 +141,20 @@ ElanLegacyStart(
     static const UCHAR candidates[2] = { ELAN_PCI_DEVFN, (UCHAR)((0x15 << 3) | 0x0) };
     ULONG i;
 
+    /* Say what is really there instead of assuming: the LPSS block spans
+     * several functions of device 0x15 and it is worth knowing what answered.
+     */
+    for (i = 0; i < 8; i++)
+    {
+        ULONG id = ElanPciReadId((0x15 << 3) | i);
+
+        if (id != 0)
+        {
+            DbgPrint("ELAN1200: pci 00:15.%lu = %04lx:%04lx\n",
+                     i, id & 0xFFFF, id >> 16);
+        }
+    }
+
     for (i = 0; i < RTL_NUMBER_OF(candidates); i++)
     {
         PELAN1200_DEVICE device;
