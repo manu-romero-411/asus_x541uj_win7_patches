@@ -140,6 +140,17 @@ ElanPadToTouchpad(
     _Inout_ PELAN1200_DEVICE Device
     );
 
+static NTSTATUS
+ElanEnterTouchpadMode(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ ULONG Step
+    );
+
+static VOID
+ElanDumpReportDescriptor(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
 static VOID
 ElanStartPolling(
     _Inout_ PELAN1200_DEVICE Device
@@ -1888,7 +1899,7 @@ ElanConnectMouseClass(
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
 #define ELAN_RECOVER_AFTER  50      /* reads in a row that mean "dead" */
-#define ELAN_VERSION        "v55"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v56"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2302,7 +2313,12 @@ ElanConfigThread(
                          " touchpad: writing the mode again (%lu of 5)\n",
                          device->ModeFixTries);
 
-                ElanPadToTouchpad(device);
+                if (device->ModeFixTries == 1)
+                {
+                    ElanDumpReportDescriptor(device);
+                }
+
+                ElanEnterTouchpadMode(device, device->ModeFixTries);
                 device->LastOtherMs = 0;
                 device->LastTouchMs = now;
             }
@@ -2497,6 +2513,124 @@ ElanPadToTouchpad(
     return ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
 }
 
+/* v56: there is more than one way to ask the pad to be a touchpad, and if the
+ * first one does not take, the others are one line each. Step 1 is the full
+ * sequence this driver has always written.
+ */
+static NTSTATUS
+ElanEnterTouchpadMode(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ ULONG Step
+    )
+{
+    UCHAR switches[2];
+    UCHAR buttonType[2];
+    UCHAR mode[2];
+    NTSTATUS status;
+
+    switches[0] = 0x03;
+    switches[1] = 0x00;
+    buttonType[0] = 0x00;
+    buttonType[1] = 0x00;
+    mode[0] = 0x03;
+    mode[1] = 0x00;
+
+    switch (Step)
+    {
+    case 1:             /* switches, button type, mode: the full sequence */
+        ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+        ElanDelayMs(60);
+        ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x07, buttonType, 2, 0);
+        ElanDelayMs(60);
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        break;
+
+    case 2:             /* the mode on its own */
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        break;
+
+    case 3:             /* switches and mode, no button type */
+        ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+        ElanDelayMs(80);
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        break;
+
+    default:            /* cold: power cycle the pad, then the mode */
+        ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
+                        HIDI2C_POWER_SLEEP);
+        ElanDelayMs(250);
+        ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
+                        HIDI2C_POWER_ON);
+        ElanDelayMs(200);
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        break;
+    }
+
+    ElanDelayMs(80);
+    return status;
+}
+
+/* v56: if the pad keeps answering with another report id, the report
+ * descriptor says what that report means. 356 bytes, in lines of 32, once.
+ */
+static VOID
+ElanDumpReportDescriptor(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG length = Device->ReportDescLength;
+    UCHAR *buffer;
+    ULONG offset;
+    ULONG i;
+    char line[3 * 32 + 1];
+    static const char hex[] = "0123456789abcdef";
+
+    if (length == 0 || length > 512)
+    {
+        length = 256;
+    }
+
+    buffer = (UCHAR *)ExAllocatePoolWithTag(NonPagedPool, length, ELAN1200_TAG);
+    if (buffer == NULL)
+    {
+        return;
+    }
+
+    RtlZeroMemory(buffer, length);
+
+    DbgPrint("ELAN1200: --- report descriptor, %lu bytes, so a report that is"
+             " not 0x04 can be understood ---\n", length);
+
+    if (NT_SUCCESS(ElanReadRegister(Device, ELAN_REPORT_DESC_REG, buffer, length)))
+    {
+        for (offset = 0; offset < length; offset += 32)
+        {
+            ULONG n = length - offset;
+
+            if (n > 32)
+            {
+                n = 32;
+            }
+
+            for (i = 0; i < n; i++)
+            {
+                line[i * 3 + 0] = hex[buffer[offset + i] >> 4];
+                line[i * 3 + 1] = hex[buffer[offset + i] & 0xF];
+                line[i * 3 + 2] = ' ';
+            }
+            line[3 * n - 1] = 0;
+
+            DbgPrint("ELAN1200:   %04lx: %s\n", offset, line);
+        }
+    }
+    else
+    {
+        DbgPrint("ELAN1200:   cannot read it back\n");
+    }
+
+    ExFreePoolWithTag(buffer, ELAN1200_TAG);
+}
+
 static VOID
 ElanStartPolling(
     _Inout_ PELAN1200_DEVICE Device
@@ -2554,6 +2688,8 @@ ElanTryBringUp(
 
     status = ElanPadToTouchpad(Device);
     DbgPrint("ELAN1200: touchpad mode -> 0x%08lx\n", status);
+
+    ElanEnterTouchpadMode(Device, 1);
 
     Device->NeedsBringUp = FALSE;
     Device->BringUpTries = 0;
@@ -3936,6 +4072,7 @@ ElanBringUp(
     }
 
     reportDescLength   = (USHORT)(hidDescriptor[4] | (hidDescriptor[5] << 8));
+    Device->ReportDescLength = reportDescLength;
     reportDescRegister = (USHORT)(hidDescriptor[6] | (hidDescriptor[7] << 8));
 
     DbgPrint("ELAN1200: HID descriptor ok: report desc %u bytes at 0x%04x"
@@ -4134,11 +4271,14 @@ ElanBringUp(
         mode[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
         DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) -> 0x%08lx\n", status);
-        DbgPrint("ELAN1200: TOCA EL PANEL: apoyar, mover, levantar, repetir\n");
+        /* v56: a short probe, not two seconds of them. The long bursts were
+         * for finding out how the pad behaves; on a normal start they only
+         * delay the pointer.
+         */
         ElanDelayMs(100);
-        ElanProbeBurst(Device, 100, 20, "stage 1 touchpad, tapping");
+        ElanProbeBurst(Device, 20, 5, "stage 1 touchpad");
 
-        if (Device->TouchReports == 0)
+        if (Device->Diagnose && Device->TouchReports == 0)
         {
             DbgPrint("ELAN1200: --- v27 stage 2: same but reading flat out ---\n");
             ElanProbeBurst(Device, 400, 0, "stage 2 tight loop");
@@ -4179,7 +4319,14 @@ ElanBringUp(
             ElanProbeBurst(Device, 150, 20, "stage 4 after sleep");
         }
 
-        if (Device->TouchReports == 0)
+        /* v56: and this one goes behind the same switch, or it undoes
+         * everything before it. The log 35 says exactly that: the mode was
+         * written at 21.21 and stage 5 put the pad back to mouse at 24.04,
+         * three seconds later, before the loop had read a single report.
+         * A pad left in mouse mode sends report 0x01 and this driver only
+         * understands 0x04, so the pointer never moves.
+         */
+        if (Device->Diagnose && Device->TouchReports == 0)
         {
             DbgPrint("ELAN1200: --- v27 stage 5: back to mouse, leave it usable ---\n");
             mode[0] = 0x00;

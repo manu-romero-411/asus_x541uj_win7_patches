@@ -342,6 +342,7 @@ typedef struct _ELAN1200_DEVICE
     ULONG               LastOtherMs;          /* last report that was not 0x04 */
     ULONG               ModeFixTries;
     ULONG               Diagnose;             /* run the old probing stages */
+    ULONG               ReportDescLength;      /* from the HID descriptor */
     ULONG               RecoverTries;
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;

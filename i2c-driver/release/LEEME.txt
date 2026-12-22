@@ -1,81 +1,66 @@
-ELAN1200 v55 - EL PANEL ESTABA EN MODO RATON Y NADIE LO MIRABA
-==============================================================
+ELAN1200 v56 - LA ETAPA CINCO DESHACIA EL TRABAJO
+==================================================
 
-Lo que dice el log 34
+El fallo, y es mio
 ---------------------------------------------------------------------------
-La v54 hizo su trabajo: el bloque desperto, el controlador contesto, el panel
-se encontro y la clase de raton se conecto. Y aun asi no se movia nada.
+El log 35 lo deja claro y en tres lineas:
 
-    gate: 30 reads, 1 distinct frames, id 0x05, 0 mouse / 0 touch so far
-    v39: after soft reset, still silent
-    v38: pad already in touchpad mode, nothing written, resuming
-    polling every 10 ms (controller mode)
-    irq=0 reports=2100 changes=718 id=0x01 len=11 data=01 00 bf ef ...
+    21.21  SET_REPORT(0x03 = 03 00) -> 0x00000000     modo touchpad escrito
+    24.04  v27 stage 5: back to mouse, leave it usable
+    24.04  SET_REPORT(0x03 = 00 00) -> 0x00000000     y deshecho tres segundos despues
+    25.02  polling every 10 ms ... started
 
-Ahi esta: el panel estaba contestando con el informe 0x01, el de RATON. El
-driver solo entiende el 0x04, el de touchpad, asi que tiraba todos los
-informes a la basura: 3300 lecturas, 0 toques, 0 inyectados, y el puntero
-quieto.
+La v55 escribio el modo touchpad bien. Y la etapa 5 de la v27 -una prueba de
+diagnostico de hace veinte versiones, que termina poniendo el panel otra vez
+como raton- lo deshizo justo antes de que el bucle empezara a leer. En la v55
+puse detras de un interruptor las etapas 3 y 4... y me deje la 5, que es
+justamente la que revierte. El resultado: el panel en modo raton (informe
+0x01), el driver esperando el 0x04, y el puntero quieto.
 
-Y por que no escribio el modo? Porque la puerta de entrada de la v27 no vio
-nada -nadie estaba tocando el panel en esos 600 ms- y el codigo interpretaba
-el silencio como "ya esta en modo touchpad". Silencio no prueba nada: un panel
-que nadie toca no manda informes. La v38 lo decidia asi para no escribir en un
-panel atascado, pero el precio era este.
+De paso, el vigilante de la v55 si se dio cuenta ("the pad is answering as a
+mouse") y volvio a escribir el modo, pero para entonces el panel estaba en un
+estado mezclado (informes 0x05 y marcos raros) y ya no hubo manera.
 
-Que cambia la v55
+Que cambia la v56
 ---------------------------------------------------------------------------
-1) El silencio ya no decide. Si la puerta no ve nada, el modo touchpad se
-   escribe igual. Es un SET_REPORT de HID, idempotente: si ya estaba, no
-   cambia nada; si estaba en modo raton, lo pone bien. En el log lo dice
-   claro:
+1) La etapa 5 ya no se ejecuta nunca, salvo con Diagnose=1 en el registro. En
+   produccion no se escribe NADA que no sea el modo touchpad.
 
-       el panel no dijo nada en la puerta de entrada
-       el silencio no prueba nada: se escribe el modo igual
+2) La etapa 2 tampoco, y la sonda de la etapa 1 pasa de 100 lecturas cada
+   20 ms (dos segundos) a 20 lecturas cada 5 ms (cien milisegundos). El
+   arranque es mas corto y no hay dos segundos en los que el panel pueda
+   quedar a medias.
 
-2) Vigilante del modo, por si pasa mas tarde o en caliente. Cada 2 segundos
-   el driver mira que tipo de informe esta llegando. Si llegan informes pero
-   ninguno es 0x04 durante dos segundos, es que el panel esta en modo raton y
-   le vuelve a escribir el modo. Hasta cinco veces, y lo dice:
+3) Escalera de intentos para poner el modo, porque hay mas de una forma de
+   pedirlo y no sabemos cual acepta este panel cuando viene de modo raton:
+       1. interruptores, tipo de boton, modo   (la secuencia de siempre)
+       2. solo el modo
+       3. interruptores y modo, sin tipo de boton
+       4. apagar y encender el panel, y luego el modo
+   Cada intento espera 80 ms y se repite como mucho cinco veces desde el
+   vigilante, cada dos segundos.
 
-       the pad is answering as a mouse, not as a touchpad: writing the mode again (1 of 5)
+4) Si aun asi no aparece un solo informe 0x04, el driver vuelca el DESCRIPTOR
+   DE INFORMES del panel en el log (356 bytes en lineas de 32). Con eso se
+   puede leer exactamente que es el informe 0x01 que manda en modo raton, y en
+   la siguiente version se puede traducir directamente: si el panel se empena
+   en hablar como raton, el driver le entendera igual.
 
-   Esto es lo que deberia haber existido en la v53 y la v54: en vez de un
-   arranque que hay que acertar, un driver que se corrige solo.
-
-3) Las etapas de diagnostico de la v27 quedan apagadas. Las etapas 3 y 4
-   ponian el panel en modo 0x02 (el de pantalla tactil) y lo reiniciaban, y
-   solo tenian sentido cuando se estaba investigando. Ahora que el modo se
-   escribe siempre, ejecutarlas en un arranque normal podria dejar un panel
-   bueno en el modo equivocado. Se activan con la clave Diagnose=1 en el
-   registro, y nada mas.
-
-Que esperar en esta version
+Que tiene que salir en el log
 ---------------------------------------------------------------------------
-Con el panel en modo raton, el arranque deberia sonar asi:
-
-    --- v27 gate: is the pad alive at all? ---
-    el panel no dijo nada en la puerta de entrada
-    el silencio no prueba nada: se escribe el modo igual
     SET_REPORT(0x03 = 03 00) -> 0x00000000
-    ...
-    irq=0 reports=... id=0x04 len=16 data=04 03 ...
+    stage 1 touchpad: 20 reads, ... id 0x04 ...
+    polling every 10 ms
 
-y el puntero moviendose. Si en vez de eso sigue saliendo id=0x01, el vigilante
-actuara en dos segundos y lo dira en el log con la linea del punto 2. Manda el
-log si pasa.
+y el puntero moviendose. Si sale "the pad is answering as a mouse" y luego el
+volcado del descriptor, mandame esas lineas: con el descriptor se acaba esto.
 
-Lo que sigue igual
+Y si quieres empezar de cero, apaga el equipo del todo antes de instalar
+(Apagar, no Reiniciar): asi el panel arranca en su estado de fabrica.
+
+Lo de siempre, ya resuelto
 ---------------------------------------------------------------------------
-- v54: el driver carga aunque el bloque este muerto, lo despierta con un ciclo
-  PCI y reintenta 60 veces. Nada de 1167.
-- v53: recuperacion automatica tras la suspension, con el mismo ciclo PCI.
-- Sensibilidad 65, palma con pestillo de 1200 ms, arrastre con ventana de
-  450 ms y 3,5 mm, boton fisico con 60 unidades de deriva, doble clic sin
-  cadena.
-
-Nota sobre el paquete
----------------------------------------------------------------------------
-Sin codigo fuente dentro, como pediste: FUENTE.txt apunta al repositorio, y
-los binarios se publican desde ese mismo repositorio (GPLv3, seccion 6 d). El
-zip de la release lleva fecha y hora en el nombre y se sustituye en cada push.
+- el driver carga aunque el bloque este muerto y lo reintenta (v54), nada de 1167
+- recuperacion tras la suspension con ciclo PCI (v53)
+- sensibilidad 65, palma con pestillo, arrastre con ventana y distancia,
+  boton fisico con deriva ignorada, doble clic sin cadena (v50 a v52)

@@ -11,16 +11,16 @@ if errorlevel 1 (
 )
 cd /d "%~dp0"
 set DEST=%SystemRoot%\System32\drivers\elan1200.sys
-set EXPECTED=80EFEB27548BAC8DB2D02A81057C5D1278063A996D2D6F06673E3B2E315D4E58
+set EXPECTED=1B2A1303A28E733CD9336CF17CD2F05BA01ADC15E4B40757C0089B4FCAB3B670
 set SOURCE=elan1200.sys
 
 if /i "%~1"=="diag" (
     set SOURCE=elan1200-diag.sys
-    set EXPECTED=80EFEB27548BAC8DB2D02A81057C5D1278063A996D2D6F06673E3B2E315D4E58
+    set EXPECTED=1B2A1303A28E733CD9336CF17CD2F05BA01ADC15E4B40757C0089B4FCAB3B670
 )
 
 echo ==================================================================
-echo   ELAN1200 v55 - instalacion
+echo   ELAN1200 v56 - instalacion
 echo ==================================================================
 echo.
 echo   Este instalador hace cinco cosas:
