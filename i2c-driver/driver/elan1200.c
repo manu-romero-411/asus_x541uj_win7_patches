@@ -228,21 +228,38 @@ DriverEntry(
 {
     UNREFERENCED_PARAMETER(RegistryPath);
 
+    NTSTATUS status;
+
     DbgPrint("ELAN1200: DriverEntry\n");
 
     DriverObject->MajorFunction[IRP_MJ_CREATE]         = ElanCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE]          = ElanCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLEANUP]        = ElanCreateClose;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = ElanCreateClose;
-    DriverObject->MajorFunction[IRP_MJ_PNP]            = ElanPnp;
-    DriverObject->MajorFunction[IRP_MJ_POWER]          = ElanPower;
-    DriverObject->DriverExtension->AddDevice           = ElanAddDevice;
     DriverObject->DriverUnload                         = g_ElanUnloadRoutine;
 
     if (ElanLegacyRequested(RegistryPath))
     {
-        return ElanLegacyStart();
+        /* Legacy service: AddDevice must stay NULL.
+         *
+         * The I/O manager decides whether an image is a WDM function driver
+         * by looking at AddDevice. If it is set and no device ever attaches to
+         * the driver - which is exactly the case when it is started with
+         * "sc start" and nothing is bound to it - it unloads the image right
+         * after DriverEntry returns and NtLoadDriver comes back with
+         * STATUS_SERVICE_DISABLED (0xC000026C). "sc start" prints that as
+         * error 1058, whose text is "the service cannot be started ... or
+         * because it has no enabled devices associated with it": the driver
+         * did run, did everything right, and was thrown away.
+         */
+        status = ElanLegacyStart();
+        DbgPrint("ELAN1200: DriverEntry returning 0x%08lx\n", status);
+        return status;
     }
+
+    DriverObject->MajorFunction[IRP_MJ_PNP]  = ElanPnp;
+    DriverObject->MajorFunction[IRP_MJ_POWER] = ElanPower;
+    DriverObject->DriverExtension->AddDevice = ElanAddDevice;
 
     return STATUS_SUCCESS;
 }
