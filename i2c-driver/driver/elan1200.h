@@ -226,7 +226,8 @@ ElanSetReport(
     _In_ UCHAR ReportType,
     _In_ UCHAR ReportId,
     PUCHAR Data,
-    _In_ ULONG DataLength
+    _In_ ULONG DataLength,
+    _In_ ULONG Style
     );
 
 NTSTATUS

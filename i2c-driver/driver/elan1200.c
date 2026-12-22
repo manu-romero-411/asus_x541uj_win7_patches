@@ -772,13 +772,13 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v15: one change at a time, and a way back ---
-     * v13 and v14 wrote several feature reports in a row and the pad ended up
-     * with its touch engine silent for good: it answers the input register
-     * with length zero. So this version writes exactly one thing, the input
-     * mode, checks, and puts it back if it did not work. The pad also needs
-     * its power cycled before this runs, which is why the notes ask for a
-     * full shutdown first.
+    /* --- v16: read the feature back, so the pad grades our own work ---
+     * The input mode write did nothing in v15, and there was no way to tell
+     * whether the pad ignored it or never understood the frame. Feature
+     * reports can be read back, so this version asks for the current value,
+     * writes with each of the three layouts of a SET_REPORT body, and asks
+     * again after each one. The layout that sticks is the layout this pad
+     * wants, and the log says which.
      */
     {
         UCHAR mode[2];
@@ -787,84 +787,57 @@ ElanBringUp(
         DbgPrint("ELAN1200: --- step 1: SET_POWER on ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
         ElanDelayMs(60);
 
         DbgPrint("ELAN1200: --- step 2: RESET ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
                                  HIDI2C_TYPE_NONE, 0);
-        DbgPrint("ELAN1200: RESET written -> 0x%08lx\n", status);
         ElanDelayMs(100);
-        ElanReadCommandResponse(Device, "RESET");
 
-        DbgPrint("ELAN1200: --- step 3: SET_POWER on after reset ---\n");
+        DbgPrint("ELAN1200: --- step 3: SET_POWER on after reset -> 0x%08lx ---\n",
+                 status);
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
         ElanDelayMs(60);
 
-        DbgPrint("ELAN1200: --- baseline, pad should be a mouse here ---\n");
-        for (index = 0; index < 6; index++)
-        {
-            ElanReadInputReport(Device);
-            ElanDelayMs(50);
-        }
-        DbgPrint("ELAN1200: baseline report id 0x%02x\n", Device->LastReportId);
+        DbgPrint("ELAN1200: --- baseline ---\n");
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
 
-        DbgPrint("ELAN1200: --- step 4: input mode 03 00 (touchpad) ---\n");
+        DbgPrint("ELAN1200: --- read feature 0x02 (contact count max) ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
+                                 HIDI2C_TYPE_FEATURE, 0x02);
+        ElanDelayMs(60);
+        ElanReadCommandResponse(Device, "GET_REPORT(feature 0x02)");
+
+        DbgPrint("ELAN1200: --- read feature 0x03 (input mode) ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
+                                 HIDI2C_TYPE_FEATURE, 0x03);
+        ElanDelayMs(60);
+        ElanReadCommandResponse(Device, "GET_REPORT(feature 0x03)");
+
         mode[0] = 0x03;
         mode[1] = 0x00;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
-        DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) written -> 0x%08lx\n", status);
-        ElanDelayMs(80);
 
-        for (index = 0; index < 6; index++)
+        for (index = 0; index < 3; index++)
         {
-            ElanReadInputReport(Device);
-            ElanDelayMs(50);
-        }
-        DbgPrint("ELAN1200: report id after input mode 03 00: 0x%02x\n",
-                 Device->LastReportId);
-
-        DbgPrint("ELAN1200: --- step 4b: ask for report 0x04 directly ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_INPUT, ELAN_REPORT_TOUCH);
-        DbgPrint("ELAN1200: GET_REPORT(0x04) written -> 0x%08lx\n", status);
-        ElanDelayMs(80);
-        ElanReadCommandResponse(Device, "GET_REPORT(0x04)");
-
-        if (Device->LastReportId != ELAN_REPORT_TOUCH)
-        {
-            DbgPrint("ELAN1200: --- step 5: sleep and wake, in case it latches ---\n");
-            status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                                     HIDI2C_TYPE_NONE, HIDI2C_POWER_SLEEP);
-            DbgPrint("ELAN1200: SET_POWER(sleep) written -> 0x%08lx\n", status);
-            ElanDelayMs(150);
-            status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                                     HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-            DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
+            DbgPrint("ELAN1200: --- write input mode 03 00, style %ld ---\n", index);
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03,
+                                   mode, 2, index);
+            DbgPrint("ELAN1200: SET_REPORT(style %ld) written -> 0x%08lx\n",
+                     index, status);
             ElanDelayMs(80);
 
-            for (index = 0; index < 4; index++)
-            {
-                ElanReadInputReport(Device);
-                ElanDelayMs(50);
-            }
-        }
+            status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
+                                     HIDI2C_TYPE_FEATURE, 0x03);
+            ElanDelayMs(60);
+            ElanReadCommandResponse(Device, "  read back feature 0x03");
 
-        if (Device->LastReportId != ELAN_REPORT_TOUCH)
-        {
-            DbgPrint("ELAN1200: --- step 6: back to mouse mode 00 00 ---\n");
-            mode[0] = 0x00;
-            mode[1] = 0x00;
-            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
-            DbgPrint("ELAN1200: SET_REPORT(0x03 = 00 00) written -> 0x%08lx\n", status);
-            ElanDelayMs(80);
             ElanReadInputReport(Device);
             ElanReadInputReport(Device);
         }
 
-        DbgPrint("ELAN1200: report id after the ladder: 0x%02x (want 0x04)\n",
+        DbgPrint("ELAN1200: --- verdict: input report id 0x%02x (want 0x04) ---\n",
                  Device->LastReportId);
     }
 

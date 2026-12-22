@@ -805,14 +805,24 @@ ElanSetReport(
     _In_ UCHAR ReportType,
     _In_ UCHAR ReportId,
     PUCHAR Data,
-    _In_ ULONG DataLength
+    _In_ ULONG DataLength,
+    _In_ ULONG Style
     )
 {
+    /* The body of a SET_REPORT goes to the data register behind a two byte
+     * length. Three layouts are in circulation for that body, and the pad only
+     * accepts one of them:
+     *   style 0: length counts itself, report id included   (what the Linux
+     *            stack writes)
+     *   style 1: length counts only the body and the id
+     *   style 2: no report id in the body, length counts itself
+     */
     UCHAR frame[2 + 2 + 2 + 2 + 1 + 8];
     USHORT stored;
     ULONG i;
+    ULONG length;
 
-    if (ReportId >= 0x0F || DataLength > 8)
+    if (ReportId >= 0x0F || DataLength > 8 || Style > 2)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -824,17 +834,37 @@ ElanSetReport(
     frame[4] = (UCHAR)(ELAN_DATA_REG & 0xFF);
     frame[5] = (UCHAR)(ELAN_DATA_REG >> 8);
 
-    stored = (USHORT)(2 + 1 + DataLength);
-    frame[6] = (UCHAR)(stored & 0xFF);
-    frame[7] = (UCHAR)(stored >> 8);
-    frame[8] = ReportId;
+    length = 6;
+
+    switch (Style)
+    {
+    case 0:
+        stored = (USHORT)(2 + 1 + DataLength);
+        break;
+
+    case 1:
+        stored = (USHORT)(1 + DataLength);
+        break;
+
+    default:
+        stored = (USHORT)(2 + DataLength);
+        break;
+    }
+
+    frame[length++] = (UCHAR)(stored & 0xFF);
+    frame[length++] = (UCHAR)(stored >> 8);
+
+    if (Style != 2)
+    {
+        frame[length++] = ReportId;
+    }
 
     for (i = 0; i < DataLength; i++)
     {
-        frame[9 + i] = Data[i];
+        frame[length++] = Data[i];
     }
 
-    return ElanI2cTransfer(Device, frame, 9 + DataLength, NULL, 0);
+    return ElanI2cTransfer(Device, frame, length, NULL, 0);
 }
 
 /* Whatever the pad answered to the last command lands in the data register,
