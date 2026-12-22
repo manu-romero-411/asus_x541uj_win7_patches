@@ -1799,7 +1799,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v49"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v50"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -1955,6 +1955,17 @@ ElanRefreshSettings(
                      Device->DragStartMove, value);
         }
         Device->DragStartMove = value;
+    }
+
+    value = Device->MaxStep;
+    if (ElanReadDword(L"MaxStep", &value) && value >= 20 && value <= 4000)
+    {
+        if (value != Device->MaxStep && Announce)
+        {
+            DbgPrint("ELAN1200: top speed %lu -> %lu units per report\n",
+                     Device->MaxStep, value);
+        }
+        Device->MaxStep = value;
     }
 
     value = Device->TopGuard;
@@ -2536,10 +2547,16 @@ ElanMovePointer(
         return;
     }
 
-    if (outX > 48)  outX = 48;
-    if (outX < -48) outX = -48;
-    if (outY > 48)  outY = 48;
-    if (outY < -48) outY = -48;
+    /* v50: this clamp was the speed limit nobody had measured. The pad
+     * reports about seventy times a second, so capping a step at 48 units
+     * capped the finger at 3500 units/s: 115 mm/s, a third of the speed a
+     * normal swipe reaches. Everything faster arrived clipped, which is
+     * exactly what "the pointer goes slower than it should" feels like.
+     */
+    if (outX >  (LONG)Device->MaxStep) outX =  (LONG)Device->MaxStep;
+    if (outX < -(LONG)Device->MaxStep) outX = -(LONG)Device->MaxStep;
+    if (outY >  (LONG)Device->MaxStep) outY =  (LONG)Device->MaxStep;
+    if (outY < -(LONG)Device->MaxStep) outY = -(LONG)Device->MaxStep;
 
     /* A touchpad is not a mouse: it reports a hundred times a second and the
      * finger never moves in a straight line, so the raw steps read as a
@@ -2655,11 +2672,14 @@ ElanHandleTouch(
         }
     }
 
-    if (Device->PalmSize != 0 && tip &&
+    if (Device->PalmSize != 0 && tip && !Device->PalmSeen &&
         (Device->ContactWidth >= Device->PalmSize ||
          Device->ContactHeight >= Device->PalmSize))
     {
         Device->PalmSeen = TRUE;
+        DbgPrint("ELAN1200: contact of %lu by %lu, too big to be a finger,"
+                 " ignored until it lifts\n",
+                 Device->ContactWidth, Device->ContactHeight);
     }
     if (Device->PalmSize != 0 && Device->PalmSeen)
     {
@@ -2902,8 +2922,10 @@ ElanHandleTouch(
                              (now - Device->LastWheelMs) > ELAN_TAP_SETTLE_MS));
 
             DbgPrint("ELAN1200: touch %lu ms, moved %ld, size up to %lu,"
-                     " one finger %s -> %s\n",
+                     " at %lu%%,%lu%%, one finger %s -> %s\n",
                      duration, Device->TouchMoved, Device->ContactMaxSize,
+                     (ULONG)((Device->TouchX * 100) / ELAN_PAD_WIDTH),
+                     (ULONG)((Device->TouchY * 100) / ELAN_PAD_HEIGHT),
                      Device->TapOnlyOne ? "yes" : "no",
                      tap ? "tap" : "not a tap");
             Device->ContactMaxSize = 0;
@@ -3412,16 +3434,25 @@ ElanBringUp(
     }
 
     Device->NaturalScroll = 1;
-    Device->Sensitivity = 35;
+    /* v50: the pad is 3200 units across, about 103 mm, so one unit is 0.032
+     * mm. At 100 the cursor moves one pixel per unit: 31 pixels per mm, the
+     * same as a touchpad under Linux at speed 1, and the same as an 800 dpi
+     * mouse. The old 35 was a third of that, and that is the slowness.
+     */
+    Device->Sensitivity = 100;
     Device->Smooth = 40;            /* fraction of the step that is held back */
+    Device->MaxStep = 400;          /* 13 mm in one report: no real finger */
     Device->DragWindowMs = ELAN_DRAG_WINDOW_MS;  /* a grab has to start this soon */
     Device->DragStartMove = ELAN_DRAG_START_MOVE;/* and move at least this far */
     Device->TopGuard = 15;          /* distrust the top band: the resting hand */
     Device->DoubleTapMs = 600;      /* how close in time two taps have to be */
     Device->DoubleTapArea = 300;    /* and how close on the pad, about 10 mm */
-    Device->PalmSize = 0;           /* the size bytes do not separate a palm
-                                     * from a finger: leave it off unless the
-                                     * log shows a contact far above 100 */
+    /* A fingertip reads 68 to 86 in the size bytes; the biggest contact seen
+     * anywhere is 215, on a slide near the left edge. 110 sits above every
+     * finger measured so far and below that, so a contact that big is not
+     * going to move the pointer or click.
+     */
+    Device->PalmSize = 110;
     Device->RightZone = 50;         /* the pad's own line, split in the middle */
     Device->ButtonBand = 85;        /* only the bottom strip holds buttons */
     Device->TapHoldMs = 150;        /* the click is held back this long */
@@ -3433,11 +3464,18 @@ ElanBringUp(
 
     DbgPrint("ELAN1200: ***** ELAN1200 %s, built %s %s *****\n",
              ELAN_VERSION, __DATE__, __TIME__);
-    DbgPrint("ELAN1200: defaults sensitivity %lu, natural %lu, right zone %lu,"
+    DbgPrint("ELAN1200: defaults sensitivity %lu, smooth %lu, top speed %lu,"
+             " palm %lu, top band %lu, natural %lu, right zone %lu,"
              " tap hold %lu ms, typing %lu ms, inertia %lu\n",
-             Device->Sensitivity, Device->NaturalScroll, Device->RightZone,
-             Device->TapHoldMs, Device->TypingGuardMs, Device->InertiaOn);
+             Device->Sensitivity, Device->Smooth, Device->MaxStep,
+             Device->PalmSize, Device->TopGuard, Device->NaturalScroll,
+             Device->RightZone, Device->TapHoldMs, Device->TypingGuardMs,
+             Device->InertiaOn);
     ElanRefreshSettings(Device, FALSE);
+    DbgPrint("ELAN1200: in use sensitivity %lu, smooth %lu, top speed %lu,"
+             " palm %lu, top band %lu\n",
+             Device->Sensitivity, Device->Smooth, Device->MaxStep,
+             Device->PalmSize, Device->TopGuard);
 
     ElanStartConfigThread(Device);
 
