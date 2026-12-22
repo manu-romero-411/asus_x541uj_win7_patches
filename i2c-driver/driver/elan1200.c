@@ -110,7 +110,7 @@ ElanProbeBurst(
             distinct++;
             RtlCopyMemory(previous, buffer, sizeof(buffer));
 
-            if (distinct <= 6)
+            if (distinct <= 20)
             {
                 DbgPrint("ELAN1200: %s new frame %lu: %02x %02x %02x %02x %02x %02x %02x %02x"
                          " %02x %02x %02x %02x %02x %02x %02x %02x\n",
@@ -123,6 +123,10 @@ ElanProbeBurst(
         }
 
         Device->LastReportId = buffer[2];
+        if (buffer[2] == ELAN_REPORT_TOUCH)
+        {
+            InterlockedIncrement(&Device->TouchReports);
+        }
 
         if (DelayMs != 0)
         {
@@ -130,8 +134,10 @@ ElanProbeBurst(
         }
     }
 
-    DbgPrint("ELAN1200: %s: %lu reads, %lu distinct frames, id 0x%02x\n",
-             Label, good, distinct, Device->LastReportId);
+    DbgPrint("ELAN1200: %s: %lu reads, %lu distinct frames, id 0x%02x,"
+             " %ld touch reports so far\n",
+             Label, good, distinct, Device->LastReportId,
+             Device->TouchReports);
     return good;
 }
 
@@ -931,74 +937,58 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v22: the full Linux configuration, and every byte on the log ---
-     * v21 named the suspect. Writing feature 0x03 = 03 00 turns the stream
-     * from id 0x01 (nine bytes) into id 0x03 with two bytes, and the pad is
-     * not dead: writing 00 00 brings the mouse report straight back, twenty
-     * out of twenty both times. But id 0x03 is not an input report. The
-     * descriptor declares exactly two, 0x01 and 0x04, and the bytes that
-     * arrive are the very ones we wrote (03 00), so it looks like the pad is
-     * echoing our command rather than reporting a finger.
+    /* --- v23: no commands in between, just read ---
+     * v22 explained what the odd frames were. Every time a read of the input
+     * register follows a command, the register hands back that same command
+     * answer, over and over: after writing 0x05 the stream became 05 00 05 00
+     * 00, which is exactly the read back of 0x05 we had just done. The
+     * register seems to be shared, and it only shows something else when a
+     * real input report arrives.
      *
-     * Two things are untested and both are cheap. One, the pad in the state
-     * that works has feature 0x05 = 03 and 0x07 = 00, and we have never set
-     * them together with the mode, because v21 only reached that stage if
-     * 0x04 appeared. Two, nobody has ever looked at the whole frame: v21
-     * printed four bytes and the frame has sixteen.
+     * Which means v21 and v22 never gave the pad a clean chance: both put a
+     * command read between the mode write and the burst. This round writes
+     * the mode and then reads for six seconds without sending anything else,
+     * so whatever the pad has to say arrives on its own.
      */
     {
         UCHAR mode[2];
         UCHAR switches[1];
-        UCHAR buttonType[1];
 
-        DbgPrint("ELAN1200: --- v22 stage 0: power, mouse expected ---\n");
+        DbgPrint("ELAN1200: --- v23 stage 0: power, six seconds of plain reads ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
         ElanDelayMs(100);
-        ElanProbeBurst(Device, 8, 0, "stage 0 mouse");
+        ElanProbeBurst(Device, 120, 20, "stage 0 mouse");
 
-        DbgPrint("ELAN1200: --- v22 stage 1: feature 0x03 = 03 00 only ---\n");
+        DbgPrint("ELAN1200: --- v23 stage 1: mode 03 00, then nothing else ---\n");
         mode[0] = 0x03;
         mode[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
         DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) -> 0x%08lx\n", status);
         ElanDelayMs(100);
-        ElanProbeBurst(Device, 20, 25, "stage 1 mode only");
 
-        DbgPrint("ELAN1200: --- v22 stage 2: add 0x05 = 03 and 0x07 = 00 ---\n");
-        switches[0] = 0x03;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 1, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x05 = 03) -> 0x%08lx\n", status);
-        ElanDelayMs(80);
-        buttonType[0] = 0x00;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x07, buttonType, 1, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x07 = 00) -> 0x%08lx\n", status);
-        ElanDelayMs(80);
+        ElanProbeBurst(Device, 300, 20, "stage 1 touchpad, no commands");
 
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x05);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "  read back 0x05 (want 03)");
+        if (Device->TouchReports == 0)
+        {
+            DbgPrint("ELAN1200: --- v23 stage 2: add 0x05 = 03, nothing else ---\n");
+            switches[0] = 0x03;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 1, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x05 = 03) -> 0x%08lx\n", status);
+            ElanDelayMs(100);
+            ElanProbeBurst(Device, 150, 20, "stage 2 switches");
+        }
 
-        ElanProbeBurst(Device, 30, 25, "stage 2 full config");
-
-        DbgPrint("ELAN1200: --- v22 stage 3: ask the pad for report 0x04 ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_INPUT, ELAN_REPORT_TOUCH);
-        ElanDelayMs(80);
-        ElanReadCommandResponse(Device, "  GET_REPORT(input 0x04)");
-        ElanProbeBurst(Device, 10, 25, "stage 3 after get report");
-
-        DbgPrint("ELAN1200: --- v22 stage 4: back to mouse mode, leave it usable ---\n");
+        DbgPrint("ELAN1200: --- v23 stage 3: back to mouse, leave it usable ---\n");
         mode[0] = 0x00;
         mode[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
         DbgPrint("ELAN1200: SET_REPORT(0x03 = 00 00) -> 0x%08lx\n", status);
         ElanDelayMs(100);
-        ElanProbeBurst(Device, 8, 25, "stage 4 back to mouse");
+        ElanProbeBurst(Device, 60, 20, "stage 3 back to mouse");
 
-        DbgPrint("ELAN1200: --- verdict: input report id 0x%02x (want 0x04) ---\n",
-                 Device->LastReportId);
+        DbgPrint("ELAN1200: --- verdict: %ld touch reports, last id 0x%02x (want 0x04) ---\n",
+                 Device->TouchReports, Device->LastReportId);
     }
 
     /* --- M3: interrupt, or the polling fallback ---

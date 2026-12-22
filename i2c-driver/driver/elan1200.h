@@ -211,6 +211,7 @@ typedef struct _ELAN1200_DEVICE
     KDPC                ReportDpc;
     ULONG               LastReportId;
     ULONG               ReportChanges;
+    volatile LONG       TouchReports;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */
