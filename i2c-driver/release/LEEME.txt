@@ -1,115 +1,85 @@
-ELAN1200 v53 - EL TOUCHPAD QUE NO VOLVIA DE LA SUSPENSION
-=========================================================
+ELAN1200 v54 - EL ERROR 1167, Y EL DRIVER QUE YA NO SE RINDE
+============================================================
 
-1. Lo que dice el log 33
+Que era el 1167
 ---------------------------------------------------------------------------
-    input read failed 0xc00000b5 (5000 so far)
+1167 no es un error de Windows: era NUESTRO. El codigo del driver es
+STATUS_DEVICE_NOT_CONNECTED, y significa exactamente lo que dice: en el
+arranque, el driver busca el controlador del bloque LPSS, no lo encuentra, y
+se planta.
 
-Cinco mil lecturas fallidas seguidas, y nada mas. El driver seguia vivo,
-seguia sondeando cada 10 ms y no hacia nada al respecto: no tenia forma de
-enterarse de que el equipo habia estado suspendido.
+    ELAN1200: no controller answered in legacy mode
+    ELAN1200: DriverEntry returning 0xc000009d      <- 0xc000009d = 1167
 
-Y el detalle importante: reiniciar el driver a mano tampoco lo arreglaba.
+Es el mismo bloque muerto de la v53: tras la suspension el controlador no
+contesta, y como no contestaba, el driver no cargaba... y sin driver cargado,
+la recuperacion de la v53 no podia ni empezar. Un circulo perfecto: puse la
+curita despues de la herida.
 
-    PCI power state D0 -> D0, PMCSR now 0x0008
-    BAR0 0xfe022000 (4096 bytes) mapped ...
-    IC_COMP_TYPE = 0x00000000, expected 0x44570140
-    controller init failed 0xc0000185
-    00:15.1 failed ... 00:15.0 failed ... no controller answered
-
-Los dos funciones del bloque LPSS contestaban con ceros: el bloque entero se
-quedo sin corriente al suspender y nadie lo despierta, porque este driver no
-esta en la cadena de energia de Windows (en modo legacy no hay IRP de energia
-que recibir). El panel no es que se durmiera: es que su controlador no estaba
-ahi.
-
-2. Lo que hace la v53
+Que hace la v54
 ---------------------------------------------------------------------------
-Un vigilante que se cura solo, en tres pasos.
+Tres cambios, todos en el mismo sentido: dejar de rendirse.
 
-  a) Contar fallos seguidos en el sondeo. Cincuenta seguidos son medio
-     segundo de controlador muerto, y eso ya no es un parpadeo.
+1) Al arrancar, el bloque se despierta a la fuerza antes de mirarlo.
+   Antes de mapear nada, el driver le hace al bloque el ciclo completo:
+   D3hot, 100 ms, D0, decodificacion de memoria y bus master, y sonda del BAR
+   para ver si existe de verdad. Si el bloque solo estaba atontado, esto lo
+   devuelve a la vida en el arranque.
 
-  b) Pedir la recuperacion al hilo de ajustes, que corre a passive level,
-     porque desde el DPC del sondeo no se puede ni dormir ni tocar el PCI.
+2) Si aun asi no contesta, el driver CARGA IGUAL.
+   Conecta la clase de raton, arranca el hilo de ajustes y queda vivo, con
+   "sc start" devolviendo 0. Nada de 1167. Cada 2 segundos lo vuelve a
+   intentar, hasta 60 veces (dos minutos), y lo dice en el log:
 
-  c) La recuperacion, en orden y parando en el primer fallo:
-       1. ciclo de energia del bloque PCI: D3hot, 100 ms, D0
-       2. decodificacion de memoria y bus master otra vez
-       3. sonda del BAR (preguntarle cuanto mide) para saber si el bloque
-          existe de verdad o si solo contesta con ceros
-       4. desmapear y volver a mapear
-       5. reiniciar el controlador I2C
-       6. encender el panel otra vez (SET_POWER ON)
+       ELAN1200: el controlador no contesta, pero el driver queda cargado
+       ELAN1200: lo intentara otra vez cada 2 segundos, 60 veces
+       ELAN1200: --- hardware attempt 1 ---
+       ELAN1200: bring-up: the PCI block does not answer 0xc0000185
+       ...
+       ELAN1200: hardware is up: touchpad mode set
 
-     Si el bloque no contesta ni al nivel del PCI, se para ahi y lo dice: no
-     tiene sentido seguir bajando si el de arriba esta muerto.
+   En cuanto el bloque contesta, el sondeo arranca solo y el touchpad
+   funciona, sin reiniciar nada.
 
-     Hay un tope de diez intentos y cada intento deja su linea en el log. En
-     cuanto una lectura sale bien, el contador se pone a cero.
+3) El mismo ciclo PCI se usa tambien en la recuperacion tras la suspension
+   (la de la v53), asi que los dos caminos hacen lo mismo: despertar el
+   bloque, mapear, iniciar el controlador, encender el panel y ponerlo en
+   modo touchpad.
 
-El log del proximo arranque desde suspension dira exactamente donde se queda:
+El log del proximo intento dira cual de los dos casos es:
+   - si sale "hardware is up" en el primer intento, el bloque solo estaba
+     atontado y esto ya lo arregla
+   - si salen sesenta intentos fallidos con "the PCI block does not answer",
+     el bloque no vuelve sin quitarle la corriente al equipo del todo, y eso
+     ya no es un problema del driver
 
-    ELAN1200: 50 reads failed in a row, the controller looks gone: asking for a restart
-    ELAN1200: --- recovery attempt 1, 50 reads failed ---
-    ELAN1200: recovery: command 0x0000, BAR0 0xfe022000 0x00000000, id 00000000
-    ELAN1200: recovery: PMCSR 0x0003, BAR0 asks for fffff000 (4096 bytes), ...
-    ELAN1200: recovered: the controller and the pad answer again
-
-Si sale "the PCI block does not answer" o "the controller does not answer",
-ya sabemos que no se puede arreglar desde aqui y hay que atacarlo de otra
-forma (por ejemplo, no suspendiendo, o con un trabajo de ACPI que este driver
-no puede hacer como particular). Pero antes de eso hay que ver el log.
-
-Aviso honesto: esto es lo mas que se puede hacer sin estar en la cadena de
-energia de Windows. Puede que funcione a la primera, puede que no. El log
-nuevo lo dira en dos lineas.
-
-3. El paquete de distribucion: sin fuentes dentro
+Mientras tanto, para recuperar el equipo HOY
 ---------------------------------------------------------------------------
-Como pediste, el zip publico ya no lleva la carpeta fuente/. En su lugar va
-FUENTE.txt, que dice donde esta el codigo y bajo que licencia, que es lo que
-pide la GPLv3 cuando distribuyes el binario desde un sitio donde el codigo
-tambien esta (la release apunta al repositorio, y el repositorio tiene todo).
+Apagalo del todo y vuelve a encenderlo (Apagar, no Reiniciar). Ya sabemos por
+las rondas anteriores que este panel y este bloque solo pierden el estado
+cuando se corta la corriente de verdad: un reinicio no lo arregla, un apagado
+si.
 
-4. Release continua por push
+Y despues instala la v54, para que la proxima vez no haga falta.
+
+Como probar
 ---------------------------------------------------------------------------
-En el repositorio hay ahora:
+  1. 1-instalar-y-arrancar.bat  (version con log)
+  2. mira el codigo que devuelve: ahora tiene que ser 0, no 1167
+  3. si el touchpad no va, espera hasta dos minutos mirando el log: las
+     lineas "--- hardware attempt N ---" dicen donde se para
+  4. suspende y vuelve: la recuperacion de la v53 sigue ahi
 
-    .github/workflows/release.yml   publica la release al hacer push
-    i2c-driver/release/             lo que se empaqueta: binarios y scripts
-    scripts/package.sh              compila, refresca esa carpeta y avisa
-
-El flujo queda asi:
-
-    ./scripts/package.sh          (compila los dos .sys y actualiza release/)
-    git add -A && git commit && git push
-
-y en el push, si toca algo de i2c-driver/, GitHub:
-
-  1. comprueba que los SHA256 de release/ cuadran con los ficheros
-  2. empaqueta el zip como elan1200-AAAAMMDD-HHMMSS.zip
-  3. BORRA la release anterior (y su tag)
-  4. publica la nueva con ese nombre y el zip dentro
-
-Una sola release viva, siempre la ultima, con la fecha y la hora en el nombre,
-que es justo lo que pediste.
-
-Un detalle tecnico, para que no te sorprenda: la accion no compila el driver.
-Los ficheros de cabecera del WDK 7.1 no se pueden redistribuir, asi que el
-binario tiene que salir de tu maquina; la accion verifica el hash de lo que
-has subido y lo publica. Si alguien cambia el .sys a mano, la comprobacion
-falla y no se publica nada.
-
-5. Lo demas sigue igual
+Lo demas no se toca
 ---------------------------------------------------------------------------
-Sensibilidad 65, palma con pestillo, arrastre con ventana de 450 ms y 3,5 mm,
-boton fisico con 60 unidades de deriva ignorada. Nada de eso se toca en esta
-version.
+Sensibilidad 65, palma con pestillo de 1200 ms, arrastre con ventana de 450 ms
+y 3,5 mm, boton fisico con 60 unidades de deriva ignorada, doble clic sin
+cadena. Nada de eso cambia en esta version.
 
-Que mirar tras la suspension
+Nota sobre el paquete
 ---------------------------------------------------------------------------
-  1. suspende y vuelve
-  2. mueve el dedo: si vuelve solo, en el log tienen que salir las tres lineas
-     de la recuperacion
-  3. si no vuelve, manda el log: las lineas de "recovery" dicen donde se para
+Sigue sin llevar el codigo fuente dentro, como pediste: va FUENTE.txt con la
+ruta del repositorio, y los binarios se publican desde el mismo repositorio en
+el que esta el codigo (GPLv3, seccion 6 d). El zip de la release lleva fecha y
+hora en el nombre y se sustituye en cada push, segun el flujo que montamos en
+la v53.

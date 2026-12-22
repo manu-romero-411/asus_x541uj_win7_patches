@@ -335,6 +335,9 @@ typedef struct _ELAN1200_DEVICE
     LONG                DragTravel;          /* how far the grab has travelled */
     LONG                FailStreak;           /* reads in a row that failed */
     BOOLEAN             RecoverRequested;
+    BOOLEAN             NeedsBringUp;         /* loaded without the hardware */
+    ULONG               BringUpTries;
+    BOOLEAN             TimersReady;
     ULONG               RecoverTries;
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;

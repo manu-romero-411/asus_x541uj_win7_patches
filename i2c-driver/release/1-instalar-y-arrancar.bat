@@ -8,10 +8,10 @@ if errorlevel 1 (
 )
 cd /d "%~dp0"
 set DEST=%SystemRoot%\System32\drivers\elan1200.sys
-set EXPECTED=C3A0A3332E0229BE02E00E7F5223C1C61D654A2E7E265346FE196B490D2EC419
+set EXPECTED=D96672402B973B8AF236402F69C3788DFCA65289093E7F8E50867BCC62A71139
 
 echo ==================================================================
-echo   ELAN1200 v53 - arranque
+echo   ELAN1200 v54 - arranque
 echo ==================================================================
 echo.
 echo   ESTA es la version CON LOG (elan1200-diag.sys), la de las pruebas.
@@ -21,7 +21,7 @@ echo   Abre DebugView como administrador, Capture -^> Capture Kernel,
 echo   y comprueba que ya esta capturando. Luego vuelve aqui.
 echo.
 echo   En el log TIENE que salir esta linea:
-echo       ELAN1200: ***** ELAN1200 v53, built ...
+echo       ELAN1200: ***** ELAN1200 v54, built ...
 echo   Si no sale, el driver que se ha cargado no es este.
 echo.
 pause
@@ -86,7 +86,7 @@ echo ==================================================================
 timeout /t 10 /nobreak >nul
 sc query elan1200 | findstr /i "STATE ESTADO"
 echo.
-echo   Mira en DebugView la linea "***** ELAN1200 v53".
+echo   Mira en DebugView la linea "***** ELAN1200 v54".
 echo   Si esta, guarda el log (File -^> Save As) y mandalo.
 echo.
 pause

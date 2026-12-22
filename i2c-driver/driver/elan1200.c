@@ -131,6 +131,44 @@ ElanRecover(
     );
 
 static VOID
+ElanTryBringUp(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static NTSTATUS
+ElanPadToTouchpad(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static VOID
+ElanStartPolling(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static VOID
+ElanPollDpc(
+    _In_ PKDPC Dpc,
+    _In_ PVOID Context,
+    _In_opt_ PVOID Arg1,
+    _In_opt_ PVOID Arg2
+    );
+
+static NTSTATUS
+ElanStartConfigThread(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static NTSTATUS
+ElanConnectMouseClass(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static VOID
+ElanFindKeyboardClass(
+    VOID
+    );
+
+static VOID
 ElanSweepSystem(
     _Inout_ PVOID *BestDevice,
     _Inout_ PVOID *BestService,
@@ -381,6 +419,7 @@ ElanLegacyStart(
     )
 {
     static const UCHAR candidates[2] = { ELAN_PCI_DEVFN, (UCHAR)((0x15 << 3) | 0x0) };
+    PELAN1200_DEVICE keep_device = NULL;
     ULONG i;
 
     /* Say what is really there instead of assuming: the LPSS block spans
@@ -436,11 +475,43 @@ ElanLegacyStart(
         DbgPrint("ELAN1200: 00:%02x.%x failed 0x%08lx\n",
                  (candidates[i] >> 3) & 0x1F, candidates[i] & 0x7, status);
         ElanUnmapController(device);
-        ExFreePoolWithTag(device, ELAN1200_TAG);
+
+        if (!keep_device)
+        {
+            /* v54: the first candidate is kept even when the hardware is not
+             * there. "sc start" failing with 1167 left the machine with no
+             * driver and no way back: this way the service is loaded, the
+             * mouse class is connected, and the settings thread keeps trying
+             * to bring the block up every two seconds.
+             */
+            keep_device = device;
+        }
+        else
+        {
+            ExFreePoolWithTag(device, ELAN1200_TAG);
+        }
     }
 
-    DbgPrint("ELAN1200: no controller answered in legacy mode\n");
-    return STATUS_DEVICE_NOT_CONNECTED;
+    if (keep_device == NULL)
+    {
+        DbgPrint("ELAN1200: no controller answered in legacy mode\n");
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+
+    keep_device->NeedsBringUp = TRUE;
+    keep_device->Started = TRUE;
+    g_LegacyDevice = keep_device;
+
+    DbgPrint("ELAN1200: ============================================\n");
+    DbgPrint("ELAN1200: el controlador no contesta, pero el driver queda cargado\n");
+    DbgPrint("ELAN1200: lo intentara otra vez cada 2 segundos, 60 veces\n");
+    DbgPrint("ELAN1200: ============================================\n");
+
+    ElanStartConfigThread(keep_device);
+    ElanConnectMouseClass(keep_device);
+    ElanFindKeyboardClass();
+
+    return STATUS_SUCCESS;
 }
 
 static VOID
@@ -1817,7 +1888,7 @@ ElanConnectMouseClass(
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
 #define ELAN_RECOVER_AFTER  50      /* reads in a row that mean "dead" */
-#define ELAN_VERSION        "v53"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v54"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2198,7 +2269,11 @@ ElanConfigThread(
         {
             break;
         }
-        if (device->RecoverRequested && device->Started)
+        if (device->NeedsBringUp)
+        {
+            ElanTryBringUp(device);
+        }
+        else if (device->RecoverRequested && device->Started)
         {
             ElanRecover(device);
         }
@@ -2296,6 +2371,8 @@ ElanRecover(
         goto restart_polling;
     }
 
+    ElanPadToTouchpad(Device);
+
     Device->FailStreak = 0;
     Device->ReadErrors = 0;
     Device->RecoverTries = 0;
@@ -2307,6 +2384,156 @@ restart_polling:
     KeSetTimer(&Device->PollTimer,
                RtlConvertLongToLargeInteger(-10 * 1000 * 10),
                &Device->PollDpc);
+}
+
+/* v54: the hardware side of the bring-up, on its own, so it can be retried.
+ *
+ * Returns success only if the controller answers, someone is on the bus and
+ * the pad takes power. It does not touch the mouse class, the settings thread
+ * or the poll timer: those are set up once, whether or not the hardware is
+ * there, so that "sc start" never fails with 1167 again and the driver can
+ * keep knocking on a block that came back dead from sleep.
+ */
+static NTSTATUS
+ElanHardwareBringUp(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    NTSTATUS status;
+
+    status = ElanPciKick(Device->PciDevFn);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: bring-up: the PCI block does not answer 0x%08lx\n",
+                 status);
+        return status;
+    }
+
+    ElanUnmapController(Device);
+
+    status = ElanMapController(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: bring-up: cannot map the controller 0x%08lx\n",
+                 status);
+        return status;
+    }
+
+    status = ElanControllerInit(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: bring-up: the controller does not answer 0x%08lx\n",
+                 status);
+        return status;
+    }
+
+    KeStallExecutionProcessor(50000);
+
+    status = ElanProbeAddresses(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: bring-up: nobody answers on the bus 0x%08lx\n",
+                 status);
+        return status;
+    }
+
+    status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                             HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: bring-up: the pad does not power on 0x%08lx\n",
+                 status);
+        return status;
+    }
+
+    ElanDelayMs(60);
+
+    return STATUS_SUCCESS;
+}
+
+/* The pad has to be told it is a touchpad. Idempotent: if it is already in
+ * that mode nothing changes.
+ */
+static NTSTATUS
+ElanPadToTouchpad(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    UCHAR mode[2];
+
+    mode[0] = 0x03;
+    mode[1] = 0x00;
+
+    return ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+}
+
+static VOID
+ElanStartPolling(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    if (!Device->TimersReady)
+    {
+        KeInitializeTimer(&Device->PollTimer);
+        KeInitializeDpc(&Device->PollDpc, ElanPollDpc, Device);
+        Device->TimersReady = TRUE;
+    }
+
+    if (!Device->PollingMode)
+    {
+        DbgPrint("ELAN1200: polling every 10 ms (controller mode)\n");
+        Device->PollingMode = TRUE;
+        KeSetTimer(&Device->PollTimer,
+                   RtlConvertLongToLargeInteger(-10 * 1000 * 10),
+                   &Device->PollDpc);
+    }
+}
+
+/* v54: keep trying to bring the hardware up from the settings thread, which
+ * runs at passive level. Two minutes of attempts every two seconds and then
+ * one line saying it has stopped, because there is no point hammering a block
+ * that is not coming back without a power cycle.
+ */
+static VOID
+ElanTryBringUp(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    NTSTATUS status;
+
+    if (Device->BringUpTries >= 60)
+    {
+        if (Device->BringUpTries == 60)
+        {
+            Device->BringUpTries++;
+            DbgPrint("ELAN1200: give up on the hardware after sixty tries:"
+                     " the block does not come back without a power cycle\n");
+        }
+        return;
+    }
+
+    Device->BringUpTries++;
+
+    DbgPrint("ELAN1200: --- hardware attempt %lu ---\n", Device->BringUpTries);
+
+    status = ElanHardwareBringUp(Device);
+    if (!NT_SUCCESS(status))
+    {
+        return;
+    }
+
+    status = ElanPadToTouchpad(Device);
+    DbgPrint("ELAN1200: touchpad mode -> 0x%08lx\n", status);
+
+    Device->NeedsBringUp = FALSE;
+    Device->BringUpTries = 0;
+    Device->FailStreak = 0;
+    Device->ReadErrors = 0;
+    Device->Started = TRUE;
+    ElanStartPolling(Device);
+
+    DbgPrint("ELAN1200: hardware is up: %s\n",
+             NT_SUCCESS(status) ? "touchpad mode set" : "mode write refused");
 }
 
 static NTSTATUS
@@ -3931,14 +4158,8 @@ ElanBringUp(
     }
     if (!NT_SUCCESS(status))
     {
-        DbgPrint("ELAN1200: polling every 10 ms (%s)\n",
-                 Device->ControllerMode ? "controller mode" : "no interrupt");
-        Device->PollingMode = TRUE;
-        KeInitializeTimer(&Device->PollTimer);
-        KeInitializeDpc(&Device->PollDpc, ElanPollDpc, Device);
-        KeSetTimer(&Device->PollTimer,
-                   RtlConvertLongToLargeInteger(-10 * 1000 * 10),
-                   &Device->PollDpc);
+        Device->TimersReady = FALSE;
+        ElanStartPolling(Device);
     }
 
     DbgPrint("ELAN1200: started\n");
