@@ -1799,7 +1799,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v46"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v47"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -1935,6 +1935,17 @@ ElanRefreshSettings(
         Device->RightZone = value;
     }
 
+    value = Device->Smooth;
+    if (ElanReadDword(L"Smooth", &value) && value <= 90)
+    {
+        if (value != Device->Smooth && Announce)
+        {
+            DbgPrint("ELAN1200: smoothing %lu -> %lu percent\n",
+                     Device->Smooth, value);
+        }
+        Device->Smooth = value;
+    }
+
     value = Device->ButtonBand;
     if (ElanReadDword(L"ButtonBand", &value) && value >= 50 && value <= 100)
     {
@@ -2020,10 +2031,11 @@ ElanRefreshSettings(
 
     if (Announce && Device->ConfigReads == 0)
     {
-        DbgPrint("ELAN1200: settings in force: sensitivity %lu, natural %lu,"
+        DbgPrint("ELAN1200: settings in force: sensitivity %lu, smooth %lu, natural %lu,"
                  " right zone %lu, tap %lu..%lu ms / %lu units, tap hold %lu ms,"
                  " typing %lu ms, inertia %lu\n",
-                 Device->Sensitivity, Device->NaturalScroll, Device->RightZone,
+                 Device->Sensitivity, Device->Smooth, Device->NaturalScroll,
+                 Device->RightZone,
                  Device->TapMinMs, Device->TapMaxMs, Device->TapMaxMove,
                  Device->TapHoldMs, Device->TypingGuardMs, Device->InertiaOn);
     }
@@ -2458,6 +2470,23 @@ ElanMovePointer(
     if (outY > 48)  outY = 48;
     if (outY < -48) outY = -48;
 
+    /* A touchpad is not a mouse: it reports a hundred times a second and the
+     * finger never moves in a straight line, so the raw steps read as a
+     * twitchy pointer even when the gain is low. A precision touchpad in
+     * Windows 10 is smooth for exactly this reason: the position is filtered
+     * before it is turned into a move. This is that filter, an exponential
+     * average of the step, held in sixteenths of a pixel so nothing is lost.
+     */
+    if (Device->Smooth != 0)
+    {
+        LONG alpha = (LONG)(100 - (Device->Smooth > 90 ? 90 : Device->Smooth));
+
+        Device->FiltX += ((outX * 16) - Device->FiltX) * alpha / 100;
+        Device->FiltY += ((outY * 16) - Device->FiltY) * alpha / 100;
+        outX = Device->FiltX / 16;
+        outY = Device->FiltY / 16;
+    }
+
     /* While a single finger is down and no button is held, the travel is also
      * remembered. If the contact turns out to be a tap the pointer is put
      * back where it was, so a click never lands a few pixels away from where
@@ -2866,6 +2895,8 @@ ElanHandleTouch(
         Device->RemY = 0;
 
         Device->FingerDown = TRUE;
+        Device->FiltX = 0;
+        Device->FiltY = 0;
         Device->TapAccX = 0;
         Device->TapAccY = 0;
         Device->TouchDownMs = now;
@@ -3211,7 +3242,8 @@ ElanBringUp(
     }
 
     Device->NaturalScroll = 1;
-    Device->Sensitivity = 40;      /* 50 felt fast on this pad */
+    Device->Sensitivity = 35;
+    Device->Smooth = 40;            /* fraction of the step that is held back */
     Device->RightZone = 50;         /* the pad's own line, split in the middle */
     Device->ButtonBand = 85;        /* only the bottom strip holds buttons */
     Device->TapHoldMs = 150;        /* the click is held back this long */

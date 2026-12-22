@@ -293,6 +293,9 @@ typedef struct _ELAN1200_DEVICE
     LONG                InertiaSign;
     LONG                RemX;               /* sub pixel remainder, see the gain */
     LONG                RemY;
+    LONG                FiltX;              /* smoothed delta, sixteenths */
+    LONG                FiltY;
+    ULONG               Smooth;
     LONG                TapAccX;            /* pointer travel during a tap */
     LONG                TapAccY;
     ULONG               ButtonBand;         /* bottom strip that holds the buttons */
