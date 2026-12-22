@@ -38,6 +38,15 @@ ElanPower(
     _In_ PIRP Irp
     );
 
+/* Lives in ntifs.h, which a WDM-only build does not include. The routine has
+ * been exported by ntoskrnl since Windows 2000.
+ */
+NTKERNELAPI
+PDEVICE_OBJECT
+IoGetDeviceAttachmentBaseRef(
+    _In_ PDEVICE_OBJECT DeviceObject
+    );
+
 /* The reference that keeps mouclass's device object alive. Released only at
  * unload: the pointer below is called from the poll DPC for hours.
  */
@@ -663,33 +672,131 @@ ElanReportDpc(
     ElanReadInputReport(device);
 }
 
-/* --- M4: hand the finger to the mouse class -------------------------------
- * A port driver talks to the class driver through IOCTL_INTERNAL_MOUSE_CONNECT
- * (kbdmou.h): the class answers with its device object and the service
- * routine that queues MOUSE_INPUT_DATA. That is the documented way in and it
- * is what i8042prt and mouhid do, so the driver stays a legacy service with
- * no INF, no PnP and no filter to install.
+/* --- M4: find the mouse class service -------------------------------------
+ * The documented route is closed to a legacy driver. IOCTL_INTERNAL_MOUSE_CONNECT
+ * travels downwards: mouclass sends it to its port driver, and the port keeps
+ * the answer. Sending it upwards gets STATUS_SHARING_VIOLATION ("already
+ * connected to my port"), which is exactly what v30 and v31 got.
+ *
+ * What is left is to pick up the answer where the port driver stored it. The
+ * port keeps a CONNECT_DATA copy in its device extension, as a pair
+ * (class device object, class service). That pair is recognisable without
+ * knowing a single offset:
+ *
+ *   - the first pointer must point at a real DEVICE_OBJECT
+ *   - that object must have a real DRIVER_OBJECT
+ *   - the second pointer must land inside that driver's own loaded image
+ *
+ * A pair that satisfies all three is a service routine and the device it
+ * queues into. Nothing is called until the three checks pass.
  */
+static BOOLEAN
+ElanProbeRange(
+    _In_ PVOID Address,
+    _In_ ULONG Length
+    )
+{
+    PUCHAR start = (PUCHAR)Address;
+    PUCHAR end = start + Length - 1;
+
+    if ((ULONG_PTR)Address < 0xFFFF800000000000ULL)
+    {
+        return FALSE;       /* user space, or a number that only looks like a pointer */
+    }
+    if ((ULONG_PTR)start > (ULONG_PTR)end)
+    {
+        return FALSE;       /* wrapped, so not an address at all */
+    }
+    return (BOOLEAN)(MmIsAddressValid(start) && MmIsAddressValid(end));
+}
+
+static BOOLEAN
+ElanValidateService(
+    _In_ PVOID DeviceCandidate,
+    _In_ PVOID ServiceCandidate,
+    _Out_ PUNICODE_STRING DriverName,
+    _Out_ PBOOLEAN IsMouseClass
+    )
+{
+    PDEVICE_OBJECT device = (PDEVICE_OBJECT)DeviceCandidate;
+    PDRIVER_OBJECT driver;
+
+    *IsMouseClass = FALSE;
+
+    if (!ElanProbeRange(DeviceCandidate, sizeof(DEVICE_OBJECT)))
+    {
+        return FALSE;
+    }
+    if (device->Type != IO_TYPE_DEVICE || device->Size != sizeof(DEVICE_OBJECT))
+    {
+        return FALSE;
+    }
+
+    driver = device->DriverObject;
+    if (!ElanProbeRange(driver, sizeof(DRIVER_OBJECT)))
+    {
+        return FALSE;
+    }
+    if (driver->Type != IO_TYPE_DRIVER)
+    {
+        return FALSE;
+    }
+    if (driver->DriverStart == NULL || driver->DriverSize == 0)
+    {
+        return FALSE;
+    }
+    if (!ElanProbeRange(driver->DriverStart, 0x20))
+    {
+        return FALSE;
+    }
+
+    /* The service routine must live in the image of the driver that owns the
+     * device, otherwise the pair is a coincidence and calling it would be a
+     * jump into nowhere.
+     */
+    if ((ULONG_PTR)ServiceCandidate < (ULONG_PTR)driver->DriverStart ||
+        (ULONG_PTR)ServiceCandidate >=
+            (ULONG_PTR)driver->DriverStart + driver->DriverSize)
+    {
+        return FALSE;
+    }
+
+    *DriverName = driver->DriverName;
+
+    /* "\Driver\" is eight characters, so the name starts at +8. Comparing
+     * from the start of the buffer would match every driver in the system.
+     */
+    *IsMouseClass = (BOOLEAN)(driver->DriverName.Buffer != NULL &&
+                              driver->DriverName.Length >= 30 &&
+                              RtlCompareMemory(driver->DriverName.Buffer + 8,
+                                               L"MouClass", 16) == 16);
+
+    return TRUE;
+}
+
 static NTSTATUS
 ElanConnectMouseClass(
     _Inout_ PELAN1200_DEVICE Device
     )
 {
     UNICODE_STRING name;
-    UNICODE_STRING mouclassName;
     PFILE_OBJECT fileObject = NULL;
     PDEVICE_OBJECT classDevice = NULL;
-    PDEVICE_OBJECT target;
-    PDEVICE_OBJECT lower;
-    PDRIVER_OBJECT driver;
-    KEVENT event;
-    IO_STATUS_BLOCK iosb;
-    PIRP irp;
-    CONNECT_DATA connect;
+    PDEVICE_OBJECT baseDevice;
+    PUCHAR extensions[2];
+    UNICODE_STRING scanned[2];
+    PVOID foundDevice = NULL;
+    PVOID foundService = NULL;
+    UNICODE_STRING foundName;
+    PVOID backupDevice = NULL;
+    PVOID backupService = NULL;
+    UNICODE_STRING backupName;
+    ULONG e;
+    ULONG offset;
+    BOOLEAN isMouseClass;
     NTSTATUS status;
 
     RtlInitUnicodeString(&name, L"\\Device\\PointerClass0");
-    RtlInitUnicodeString(&mouclassName, L"\\Driver\\MouClass");
 
     status = IoGetDeviceObjectPointer(&name, FILE_READ_DATA,
                                       &fileObject, &classDevice);
@@ -699,74 +806,106 @@ ElanConnectMouseClass(
         return status;
     }
 
-    /* \Device\PointerClass0 names the class driver's own device object, so
-     * the connect request goes straight to mouclass. Filters attach above it
-     * and are not in the way.
+    /* The port driver that answered mouclass sits at the bottom of this
+     * stack; its extension is where the answer was stored.
      */
-    target = classDevice;
-
-    KeInitializeEvent(&event, NotificationEvent, FALSE);
-    RtlZeroMemory(&connect, sizeof(connect));
-
-    /* The seventh argument picks the major function: TRUE sends the request
-     * as IRP_MJ_INTERNAL_DEVICE_CONTROL, which is the only door an
-     * IOCTL_INTERNAL_* is ever accepted at. With FALSE mouclass answered
-     * STATUS_INVALID_DEVICE_REQUEST (0xc0000010) without reading anything.
-     */
-    irp = IoBuildDeviceIoControlRequest(IOCTL_INTERNAL_MOUSE_CONNECT, target,
-                                        &connect, sizeof(connect),
-                                        &connect, sizeof(connect),
-                                        TRUE, &event, &iosb);
-    if (irp == NULL)
+    baseDevice = IoGetDeviceAttachmentBaseRef(classDevice);
+    if (baseDevice == NULL)
     {
-        DbgPrint("ELAN1200: mouse connect IRP failed to build\n");
-        if (target != classDevice)
+        baseDevice = classDevice;
+    }
+
+    extensions[0] = (PUCHAR)classDevice->DeviceExtension;
+    RtlInitUnicodeString(&scanned[0], L"PointerClass0");
+    extensions[1] = (PUCHAR)baseDevice->DeviceExtension;
+    RtlInitUnicodeString(&scanned[1], L"base device");
+
+    RtlZeroMemory(&foundName, sizeof(foundName));
+    RtlZeroMemory(&backupName, sizeof(backupName));
+
+    for (e = 0; e < 2; e++)
+    {
+        if (extensions[e] == NULL || !ElanProbeRange(extensions[e], 0x400))
         {
-            ObDereferenceObject(target);
+            DbgPrint("ELAN1200: %wZ extension not readable, skipped\n", &scanned[e]);
+            continue;
         }
-        ObDereferenceObject(fileObject);
-        return STATUS_INSUFFICIENT_RESOURCES;
+
+        for (offset = 0; offset + 2 * sizeof(PVOID) <= 0x400;
+             offset += sizeof(PVOID))
+        {
+            PVOID candidateDevice = *(PVOID *)(extensions[e] + offset);
+            PVOID candidateService =
+                *(PVOID *)(extensions[e] + offset + sizeof(PVOID));
+
+            if (!ElanValidateService(candidateDevice, candidateService,
+                                     &foundName, &isMouseClass))
+            {
+                /* Some port drivers keep the pair the other way round. */
+                if (!ElanValidateService(candidateService, candidateDevice,
+                                         &foundName, &isMouseClass))
+                {
+                    continue;
+                }
+                candidateDevice = *(PVOID *)(extensions[e] + offset +
+                                             sizeof(PVOID));
+                candidateService = *(PVOID *)(extensions[e] + offset);
+            }
+
+            if (isMouseClass)
+            {
+                foundDevice = candidateDevice;
+                foundService = candidateService;
+                DbgPrint("ELAN1200: connect data at %wZ +0x%lx: device %p,"
+                         " MouClass service %p\n",
+                         &scanned[e], offset, candidateDevice, candidateService);
+                break;
+            }
+
+            if (backupDevice == NULL)
+            {
+                backupDevice = candidateDevice;
+                backupService = candidateService;
+                backupName = foundName;
+            }
+        }
+
+        if (foundDevice != NULL)
+        {
+            break;
+        }
     }
 
-    status = IoCallDriver(target, irp);
-    if (status == STATUS_PENDING)
+    if (baseDevice != classDevice)
     {
-        KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
-        status = iosb.Status;
+        ObDereferenceObject(baseDevice);
     }
 
-    /* No IoFreeIrp here. An IRP from IoBuildDeviceIoControlRequest carries
-     * UserIosb, so the I/O manager frees it when it completes. Freeing it by
-     * hand was a double free, and that is the bugcheck v30 hit on startup.
-     */
-
-    if (!NT_SUCCESS(status) || connect.ClassService == NULL)
+    if (foundDevice == NULL && backupDevice != NULL)
     {
-        DbgPrint("ELAN1200: mouse connect FAILED 0x%08lx, service %p\n",
-                 status, connect.ClassService);
-        ObDereferenceObject(fileObject);
-        return NT_SUCCESS(status) ? STATUS_INVALID_DEVICE_STATE : status;
+        /* No MouClass in sight: probably a filter sits on top of the class.
+         * Its callback forwards to the class, so it is just as good.
+         */
+        foundDevice = backupDevice;
+        foundService = backupService;
+        foundName = backupName;
+        DbgPrint("ELAN1200: using filter service from %wZ\n", &foundName);
     }
 
-    /* Nothing below is worth crashing over: both pointers get called from a
-     * DPC, so they must at least look like kernel addresses.
-     */
-    if ((ULONG_PTR)connect.ClassService < 0xFFFF800000000000ULL ||
-        (ULONG_PTR)connect.ClassDeviceObject < 0xFFFF800000000000ULL)
+    if (foundDevice == NULL)
     {
-        DbgPrint("ELAN1200: mouse connect gave odd pointers %p / %p, not used\n",
-                 connect.ClassDeviceObject, connect.ClassService);
+        DbgPrint("ELAN1200: no connect data found, the pointer stays still\n");
         ObDereferenceObject(fileObject);
-        return STATUS_INVALID_DEVICE_STATE;
+        return STATUS_NOT_FOUND;
     }
 
-    Device->ClassDeviceObject = connect.ClassDeviceObject;
-    Device->ClassService = connect.ClassService;
+    Device->ClassDeviceObject = (PDEVICE_OBJECT)foundDevice;
+    Device->ClassService = foundService;
     Device->MouseConnected = TRUE;
     g_MouseClassFileObject = fileObject;    /* released at unload, not now */
 
-    DbgPrint("ELAN1200: mouse class connected: device %p, service %p\n",
-             connect.ClassDeviceObject, connect.ClassService);
+    DbgPrint("ELAN1200: mouse class ready: device %p, service %p\n",
+             foundDevice, foundService);
     return STATUS_SUCCESS;
 }
 
