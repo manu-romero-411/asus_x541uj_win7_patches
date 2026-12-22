@@ -68,6 +68,14 @@ ElanLegacyStop(
  */
 static PELAN1200_DEVICE g_LegacyDevice = NULL;
 
+/* A kernel image is loaded at a free range of kernel address space, not at its
+ * preferred base, so it has to carry relocation data. Code alone is position
+ * independent on x64 and would leave the relocation table empty, so keep one
+ * function pointer in .data on purpose: that is what makes the linker emit a
+ * .reloc section (without it the loader rejects the image).
+ */
+PDRIVER_UNLOAD g_ElanUnloadRoutine = ElanUnload;
+
 static BOOLEAN
 ElanLegacyRequested(
     _In_opt_ PUNICODE_STRING RegistryPath
@@ -215,7 +223,7 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_PNP]            = ElanPnp;
     DriverObject->MajorFunction[IRP_MJ_POWER]          = ElanPower;
     DriverObject->DriverExtension->AddDevice           = ElanAddDevice;
-    DriverObject->DriverUnload                         = ElanUnload;
+    DriverObject->DriverUnload                         = g_ElanUnloadRoutine;
 
     if (ElanLegacyRequested(RegistryPath))
     {

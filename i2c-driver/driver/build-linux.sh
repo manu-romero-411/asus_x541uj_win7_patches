@@ -96,12 +96,15 @@ echo "[cc] dwi2c.c"
 
 # --- 3. link ----------------------------------------------------------------
 # /DRIVER + /SUBSYSTEM:NATIVE => PE32+ image with subsystem 1 (native/driver).
-# DYNAMICBASE/NXCOMPAT/HIGHENTROPYVA are cleared: kernel images are mapped at
-# their preferred base and carry no relocation table.
+# /DLL is NOT optional: the Windows loader (MiVerifyImageHeader) rejects native
+# images that do not carry IMAGE_FILE_DLL, and "sc start" then fails with
+# error 193 (STATUS_INVALID_IMAGE_FORMAT) before a single line of the driver
+# runs. Real WDK-built x64 drivers show characteristics 0x2022 and image base
+# 0x180000000; the same flags here produce exactly that.
 echo "[link] elan1200.sys"
 "$ZIG" lld-link \
-    /NODEFAULTLIB /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /MACHINE:X64 \
-    /DYNAMICBASE:NO /NXCOMPAT:NO /HIGHENTROPYVA:NO /OPT:REF /RELEASE \
+    /NODEFAULTLIB /DLL /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /MACHINE:X64 \
+    /OPT:REF /RELEASE \
     /OUT:elan1200.sys elan1200.obj dwi2c.obj \
     "$WDK_LIB/ntoskrnl.lib" "$WDK_LIB/hal.lib" "$WDK_LIB/BufferOverflowK.lib"
 

@@ -279,3 +279,25 @@ If you do have `osslsigncode`, it works too and is simpler to trust:
 | device shows Code 10 / driver not started | check DbgPrint output; the controller type check probably failed |
 | no DbgPrint output at all | DebugView without *Capture Kernel*, or the driver never started |
 | instant blue screen on start | most likely the interrupt: check that the DPC reads the input register |
+
+## Why the link line carries `/DLL`
+
+A native image without the `IMAGE_FILE_DLL` bit is rejected by the kernel
+image loader with `STATUS_INVALID_IMAGE_FORMAT`; `sc start` then reports
+**error 193** and not a single instruction of `DriverEntry` runs (DebugView
+stays empty). Every real Windows 7 x64 driver carries `Characteristics 0x2022`
+and `ImageBase 0x180000000`; building with `/DLL /DRIVER /SUBSYSTEM:NATIVE`
+and without `:NO` overrides on `DYNAMICBASE`/`NXCOMPAT`/`HIGHENTROPYVA`
+produces exactly those values.
+
+Code alone is position independent on x64, so the linker would leave the
+relocation table empty, and the kernel — which loads the image at a free range
+rather than at its preferred base — needs to be able to move it. That is why
+`elan1200.c` keeps `g_ElanUnloadRoutine` in `.data` and assigns it to
+`DriverObject->DriverUnload`: one absolute pointer is enough to make the linker
+emit a non-empty `.reloc`.
+
+Reference values to check any candidate image against a known-good driver
+(`FileHeader.Characteristics 0x2022`, `DllCharacteristics 0x41e0`,
+`ImageBase 0x180000000`, `.pdata` and `.reloc` present, `SizeOfHeaders`
+0x400).
