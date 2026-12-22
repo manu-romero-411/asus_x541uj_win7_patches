@@ -1,85 +1,81 @@
-ELAN1200 v54 - EL ERROR 1167, Y EL DRIVER QUE YA NO SE RINDE
-============================================================
+ELAN1200 v55 - EL PANEL ESTABA EN MODO RATON Y NADIE LO MIRABA
+==============================================================
 
-Que era el 1167
+Lo que dice el log 34
 ---------------------------------------------------------------------------
-1167 no es un error de Windows: era NUESTRO. El codigo del driver es
-STATUS_DEVICE_NOT_CONNECTED, y significa exactamente lo que dice: en el
-arranque, el driver busca el controlador del bloque LPSS, no lo encuentra, y
-se planta.
+La v54 hizo su trabajo: el bloque desperto, el controlador contesto, el panel
+se encontro y la clase de raton se conecto. Y aun asi no se movia nada.
 
-    ELAN1200: no controller answered in legacy mode
-    ELAN1200: DriverEntry returning 0xc000009d      <- 0xc000009d = 1167
+    gate: 30 reads, 1 distinct frames, id 0x05, 0 mouse / 0 touch so far
+    v39: after soft reset, still silent
+    v38: pad already in touchpad mode, nothing written, resuming
+    polling every 10 ms (controller mode)
+    irq=0 reports=2100 changes=718 id=0x01 len=11 data=01 00 bf ef ...
 
-Es el mismo bloque muerto de la v53: tras la suspension el controlador no
-contesta, y como no contestaba, el driver no cargaba... y sin driver cargado,
-la recuperacion de la v53 no podia ni empezar. Un circulo perfecto: puse la
-curita despues de la herida.
+Ahi esta: el panel estaba contestando con el informe 0x01, el de RATON. El
+driver solo entiende el 0x04, el de touchpad, asi que tiraba todos los
+informes a la basura: 3300 lecturas, 0 toques, 0 inyectados, y el puntero
+quieto.
 
-Que hace la v54
+Y por que no escribio el modo? Porque la puerta de entrada de la v27 no vio
+nada -nadie estaba tocando el panel en esos 600 ms- y el codigo interpretaba
+el silencio como "ya esta en modo touchpad". Silencio no prueba nada: un panel
+que nadie toca no manda informes. La v38 lo decidia asi para no escribir en un
+panel atascado, pero el precio era este.
+
+Que cambia la v55
 ---------------------------------------------------------------------------
-Tres cambios, todos en el mismo sentido: dejar de rendirse.
+1) El silencio ya no decide. Si la puerta no ve nada, el modo touchpad se
+   escribe igual. Es un SET_REPORT de HID, idempotente: si ya estaba, no
+   cambia nada; si estaba en modo raton, lo pone bien. En el log lo dice
+   claro:
 
-1) Al arrancar, el bloque se despierta a la fuerza antes de mirarlo.
-   Antes de mapear nada, el driver le hace al bloque el ciclo completo:
-   D3hot, 100 ms, D0, decodificacion de memoria y bus master, y sonda del BAR
-   para ver si existe de verdad. Si el bloque solo estaba atontado, esto lo
-   devuelve a la vida en el arranque.
+       el panel no dijo nada en la puerta de entrada
+       el silencio no prueba nada: se escribe el modo igual
 
-2) Si aun asi no contesta, el driver CARGA IGUAL.
-   Conecta la clase de raton, arranca el hilo de ajustes y queda vivo, con
-   "sc start" devolviendo 0. Nada de 1167. Cada 2 segundos lo vuelve a
-   intentar, hasta 60 veces (dos minutos), y lo dice en el log:
+2) Vigilante del modo, por si pasa mas tarde o en caliente. Cada 2 segundos
+   el driver mira que tipo de informe esta llegando. Si llegan informes pero
+   ninguno es 0x04 durante dos segundos, es que el panel esta en modo raton y
+   le vuelve a escribir el modo. Hasta cinco veces, y lo dice:
 
-       ELAN1200: el controlador no contesta, pero el driver queda cargado
-       ELAN1200: lo intentara otra vez cada 2 segundos, 60 veces
-       ELAN1200: --- hardware attempt 1 ---
-       ELAN1200: bring-up: the PCI block does not answer 0xc0000185
-       ...
-       ELAN1200: hardware is up: touchpad mode set
+       the pad is answering as a mouse, not as a touchpad: writing the mode again (1 of 5)
 
-   En cuanto el bloque contesta, el sondeo arranca solo y el touchpad
-   funciona, sin reiniciar nada.
+   Esto es lo que deberia haber existido en la v53 y la v54: en vez de un
+   arranque que hay que acertar, un driver que se corrige solo.
 
-3) El mismo ciclo PCI se usa tambien en la recuperacion tras la suspension
-   (la de la v53), asi que los dos caminos hacen lo mismo: despertar el
-   bloque, mapear, iniciar el controlador, encender el panel y ponerlo en
-   modo touchpad.
+3) Las etapas de diagnostico de la v27 quedan apagadas. Las etapas 3 y 4
+   ponian el panel en modo 0x02 (el de pantalla tactil) y lo reiniciaban, y
+   solo tenian sentido cuando se estaba investigando. Ahora que el modo se
+   escribe siempre, ejecutarlas en un arranque normal podria dejar un panel
+   bueno en el modo equivocado. Se activan con la clave Diagnose=1 en el
+   registro, y nada mas.
 
-El log del proximo intento dira cual de los dos casos es:
-   - si sale "hardware is up" en el primer intento, el bloque solo estaba
-     atontado y esto ya lo arregla
-   - si salen sesenta intentos fallidos con "the PCI block does not answer",
-     el bloque no vuelve sin quitarle la corriente al equipo del todo, y eso
-     ya no es un problema del driver
-
-Mientras tanto, para recuperar el equipo HOY
+Que esperar en esta version
 ---------------------------------------------------------------------------
-Apagalo del todo y vuelve a encenderlo (Apagar, no Reiniciar). Ya sabemos por
-las rondas anteriores que este panel y este bloque solo pierden el estado
-cuando se corta la corriente de verdad: un reinicio no lo arregla, un apagado
-si.
+Con el panel en modo raton, el arranque deberia sonar asi:
 
-Y despues instala la v54, para que la proxima vez no haga falta.
+    --- v27 gate: is the pad alive at all? ---
+    el panel no dijo nada en la puerta de entrada
+    el silencio no prueba nada: se escribe el modo igual
+    SET_REPORT(0x03 = 03 00) -> 0x00000000
+    ...
+    irq=0 reports=... id=0x04 len=16 data=04 03 ...
 
-Como probar
+y el puntero moviendose. Si en vez de eso sigue saliendo id=0x01, el vigilante
+actuara en dos segundos y lo dira en el log con la linea del punto 2. Manda el
+log si pasa.
+
+Lo que sigue igual
 ---------------------------------------------------------------------------
-  1. 1-instalar-y-arrancar.bat  (version con log)
-  2. mira el codigo que devuelve: ahora tiene que ser 0, no 1167
-  3. si el touchpad no va, espera hasta dos minutos mirando el log: las
-     lineas "--- hardware attempt N ---" dicen donde se para
-  4. suspende y vuelve: la recuperacion de la v53 sigue ahi
-
-Lo demas no se toca
----------------------------------------------------------------------------
-Sensibilidad 65, palma con pestillo de 1200 ms, arrastre con ventana de 450 ms
-y 3,5 mm, boton fisico con 60 unidades de deriva ignorada, doble clic sin
-cadena. Nada de eso cambia en esta version.
+- v54: el driver carga aunque el bloque este muerto, lo despierta con un ciclo
+  PCI y reintenta 60 veces. Nada de 1167.
+- v53: recuperacion automatica tras la suspension, con el mismo ciclo PCI.
+- Sensibilidad 65, palma con pestillo de 1200 ms, arrastre con ventana de
+  450 ms y 3,5 mm, boton fisico con 60 unidades de deriva, doble clic sin
+  cadena.
 
 Nota sobre el paquete
 ---------------------------------------------------------------------------
-Sigue sin llevar el codigo fuente dentro, como pediste: va FUENTE.txt con la
-ruta del repositorio, y los binarios se publican desde el mismo repositorio en
-el que esta el codigo (GPLv3, seccion 6 d). El zip de la release lleva fecha y
-hora en el nombre y se sustituye en cada push, segun el flujo que montamos en
-la v53.
+Sin codigo fuente dentro, como pediste: FUENTE.txt apunta al repositorio, y
+los binarios se publican desde ese mismo repositorio (GPLv3, seccion 6 d). El
+zip de la release lleva fecha y hora en el nombre y se sustituye en cada push.

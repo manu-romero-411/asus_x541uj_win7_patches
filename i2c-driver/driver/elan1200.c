@@ -1888,7 +1888,7 @@ ElanConnectMouseClass(
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
 #define ELAN_RECOVER_AFTER  50      /* reads in a row that mean "dead" */
-#define ELAN_VERSION        "v54"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v55"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2055,6 +2055,12 @@ ElanRefreshSettings(
                      Device->MaxStep, value);
         }
         Device->MaxStep = value;
+    }
+
+    value = Device->Diagnose;
+    if (ElanReadDword(L"Diagnose", &value) && value <= 1)
+    {
+        Device->Diagnose = value;
     }
 
     value = Device->ButtonSlop;
@@ -2276,6 +2282,30 @@ ElanConfigThread(
         else if (device->RecoverRequested && device->Started)
         {
             ElanRecover(device);
+        }
+        else if (device->Started && device->ModeFixTries < 5)
+        {
+            /* v55: the pad is talking, but not in touchpad mode. Two seconds
+             * without a single 0x04 while other reports do arrive means it is
+             * answering as a mouse, so put it back in touchpad mode. This is
+             * the path that would have saved the machine in the log 34
+             * without a restart.
+             */
+            ULONG now = (ULONG)(KeQueryInterruptTime() / 10000);
+
+            if (device->LastOtherMs != 0 &&
+                (now - device->LastOtherMs) < 3000 &&
+                (device->LastTouchMs == 0 || (now - device->LastTouchMs) > 2000))
+            {
+                device->ModeFixTries++;
+                DbgPrint("ELAN1200: the pad is answering as a mouse, not as a"
+                         " touchpad: writing the mode again (%lu of 5)\n",
+                         device->ModeFixTries);
+
+                ElanPadToTouchpad(device);
+                device->LastOtherMs = 0;
+                device->LastTouchMs = now;
+            }
         }
 
         if (device->Started)
@@ -3656,6 +3686,18 @@ ElanReadInputReport(
     }
     Device->LastReportId = buffer[2];
 
+    /* v55: keep an eye on what the pad is actually sending. A pad in mouse
+     * mode sends report 0x01 and never 0x04, and that used to be invisible.
+     */
+    if (buffer[0] == ELAN_REPORT_TOUCH)
+    {
+        Device->LastTouchMs = (ULONG)(KeQueryInterruptTime() / 10000);
+    }
+    else
+    {
+        Device->LastOtherMs = (ULONG)(KeQueryInterruptTime() / 10000);
+    }
+
     if (buffer[2] == ELAN_REPORT_TOUCH && length >= 15)
     {
         LONG x = (LONG)(buffer[4] | (buffer[5] << 8));
@@ -3930,6 +3972,7 @@ ElanBringUp(
     Device->Smooth = 40;            /* fraction of the step that is held back */
     Device->MaxStep = 400;          /* 13 mm in one report: no real finger */
     Device->ButtonSlop = 60;        /* travel ignored while a button is down */
+    Device->Diagnose = 0;           /* the v27 probing stages stay off */
     Device->PalmHoldMs = 1200;      /* the palm latch outlives the last palm read */
     Device->PalmBreak = 300;        /* a finger travelling 10 mm ends it */
     Device->DragWindowMs = ELAN_DRAG_WINDOW_MS;  /* a grab has to start this soon */
@@ -4050,12 +4093,21 @@ ElanBringUp(
 
         if (!healthy)
         {
+            /* v55: the gate saw nothing, and v54 turned that into "the pad is
+             * already a touchpad, write nothing". It is not: a pad nobody is
+             * touching says nothing at all, and the log 34 shows what that
+             * cost - the pad stayed in mouse mode (report 0x01), the driver
+             * waited for 0x04, and the pointer never moved.
+             *
+             * Silence proves nothing. The mode is written anyway: it is a HID
+             * set report, idempotent, and the worst case is that it fails and
+             * the failure is logged.
+             */
             DbgPrint("ELAN1200: ============================================\n");
-            DbgPrint("ELAN1200: el panel no contesta despues del reinicio suave\n");
-            DbgPrint("ELAN1200: no se escribe nada mas, y el bucle arranca igual\n");
-            DbgPrint("ELAN1200: ejecuta 3-reintentar.bat cuando quieras reintentar\n");
-            alreadyTouchpad = TRUE;     /* skip the writes, keep reading */
+            DbgPrint("ELAN1200: el panel no dijo nada en la puerta de entrada\n");
+            DbgPrint("ELAN1200: el silencio no prueba nada: se escribe el modo igual\n");
             DbgPrint("ELAN1200: ============================================\n");
+            alreadyTouchpad = FALSE;
         }
 
         if (alreadyTouchpad)
@@ -4092,7 +4144,14 @@ ElanBringUp(
             ElanProbeBurst(Device, 400, 0, "stage 2 tight loop");
         }
 
-        if (Device->TouchReports == 0)
+        /* v55: stages three and four were written to find out how this pad
+         * answers, back in v27, and they end with the pad in touchscreen mode
+         * or freshly powered back on. Running them on a normal start - which
+         * is what happens now that the mode is written even when the gate
+         * sees nothing - risks leaving a working pad in the wrong mode. They
+         * only run if the registry asks for them.
+         */
+        if (Device->Diagnose && Device->TouchReports == 0)
         {
             DbgPrint("ELAN1200: --- v27 stage 3: input mode 02, the touchscreen one ---\n");
             mode[0] = 0x02;
@@ -4103,7 +4162,7 @@ ElanBringUp(
             ElanProbeBurst(Device, 200, 20, "stage 3 mode 2");
         }
 
-        if (Device->TouchReports == 0)
+        if (Device->Diagnose && Device->TouchReports == 0)
         {
             DbgPrint("ELAN1200: --- v27 stage 4: sleep and wake, keep tapping ---\n");
             status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,

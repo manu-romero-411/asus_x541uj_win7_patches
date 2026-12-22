@@ -338,6 +338,10 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             NeedsBringUp;         /* loaded without the hardware */
     ULONG               BringUpTries;
     BOOLEAN             TimersReady;
+    ULONG               LastTouchMs;          /* last report 0x04 seen */
+    ULONG               LastOtherMs;          /* last report that was not 0x04 */
+    ULONG               ModeFixTries;
+    ULONG               Diagnose;             /* run the old probing stages */
     ULONG               RecoverTries;
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;
