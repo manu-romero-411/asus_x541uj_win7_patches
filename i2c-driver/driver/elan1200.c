@@ -845,6 +845,36 @@ ElanLooksInputDriver(
     return FALSE;
 }
 
+/* "\Driver\" is eight characters, so the name starts at +8. Comparing from
+ * the start of the buffer would match every driver in the system. And it is
+ * compared without caring about case: the keyboard class driver is registered
+ * as kbdclass on plenty of systems and a case sensitive compare quietly never
+ * matched, which is why the typing guard did nothing at all in v44.
+ */
+static BOOLEAN
+ElanDriverNameIs(
+    _In_ PUNICODE_STRING Name,
+    _In_ PCWSTR Base
+    )
+{
+    UNICODE_STRING wanted;
+    UNICODE_STRING tail;
+
+    RtlInitUnicodeString(&wanted, Base);
+
+    if (Name->Buffer == NULL ||
+        Name->Length < (8 * sizeof(WCHAR)) + wanted.Length)
+    {
+        return FALSE;
+    }
+
+    tail.Buffer = Name->Buffer + 8;
+    tail.Length = wanted.Length;
+    tail.MaximumLength = wanted.Length;
+
+    return RtlEqualUnicodeString(&tail, &wanted, TRUE);
+}
+
 static BOOLEAN
 ElanValidateService(
     _In_ PVOID DeviceCandidate,
@@ -903,14 +933,8 @@ ElanValidateService(
     /* "\Driver\" is eight characters, so the name starts at +8. Comparing
      * from the start of the buffer would match every driver in the system.
      */
-    *IsMouseClass = (BOOLEAN)(driver->DriverName.Buffer != NULL &&
-                              driver->DriverName.Length >= 30 &&
-                              RtlCompareMemory(driver->DriverName.Buffer + 8,
-                                               L"MouClass", 16) == 16);
-    *IsKeyboardClass = (BOOLEAN)(driver->DriverName.Buffer != NULL &&
-                                 driver->DriverName.Length >= 30 &&
-                                 RtlCompareMemory(driver->DriverName.Buffer + 8,
-                                                  L"KbdClass", 16) == 16);
+    *IsMouseClass = ElanDriverNameIs(&driver->DriverName, L"MouClass");
+    *IsKeyboardClass = ElanDriverNameIs(&driver->DriverName, L"KbdClass");
 
     return TRUE;
 }
@@ -1099,7 +1123,18 @@ ElanSweepDriver(
         count++;
     }
 
-    DbgPrint("ELAN1200: %s has %lu device(s)\n", Who, count);
+    /* Only the drivers in the input path are worth a line each: the sweep
+     * covers a hundred and fifteen of them and the rest are noise.
+     */
+    if (ElanLooksInputDriver(&DriverObject->DriverName))
+    {
+        DbgPrint("ELAN1200: %s is %wZ with %lu device(s)\n",
+                 Who, &DriverObject->DriverName, count);
+    }
+    else
+    {
+        DbgPrint("ELAN1200: %s has %lu device(s)\n", Who, count);
+    }
 }
 
 /* Walks \Driver and sweeps every device of every driver in the system.
@@ -1737,6 +1772,39 @@ ElanRefreshSettings(
         Device->RightZone = value;
     }
 
+    value = Device->TapMaxMs;
+    if (ElanReadDword(L"TapMaxMs", &value) && value >= 60 && value <= 1000)
+    {
+        if (value != Device->TapMaxMs && Announce)
+        {
+            DbgPrint("ELAN1200: tap window up to %lu -> %lu ms\n",
+                     Device->TapMaxMs, value);
+        }
+        Device->TapMaxMs = value;
+    }
+
+    value = Device->TapMinMs;
+    if (ElanReadDword(L"TapMinMs", &value) && value <= 200)
+    {
+        if (value != Device->TapMinMs && Announce)
+        {
+            DbgPrint("ELAN1200: tap window from %lu -> %lu ms\n",
+                     Device->TapMinMs, value);
+        }
+        Device->TapMinMs = value;
+    }
+
+    value = Device->TapMaxMove;
+    if (ElanReadDword(L"TapMaxMove", &value) && value >= 5 && value <= 300)
+    {
+        if (value != Device->TapMaxMove && Announce)
+        {
+            DbgPrint("ELAN1200: tap tolerance %lu -> %lu units\n",
+                     Device->TapMaxMove, value);
+        }
+        Device->TapMaxMove = value;
+    }
+
     value = Device->TypingGuardMs;
     if (ElanReadDword(L"TypingGuardMs", &value) && value <= 2000)
     {
@@ -1779,8 +1847,10 @@ ElanRefreshSettings(
     if (Announce && Device->ConfigReads == 0)
     {
         DbgPrint("ELAN1200: settings in force: sensitivity %lu, natural %lu,"
-                 " right zone %lu, tap hold %lu ms, typing %lu ms, inertia %lu\n",
+                 " right zone %lu, tap %lu..%lu ms / %lu units, tap hold %lu ms,"
+                 " typing %lu ms, inertia %lu\n",
                  Device->Sensitivity, Device->NaturalScroll, Device->RightZone,
+                 Device->TapMinMs, Device->TapMaxMs, Device->TapMaxMove,
                  Device->TapHoldMs, Device->TypingGuardMs, Device->InertiaOn);
     }
 
@@ -1960,9 +2030,12 @@ ElanDumpFrame(
 
 #define ELAN_PAD_WIDTH          3200
 #define ELAN_CONTACT_STALE_MS   120     /* no frame for this long = finger gone */
-#define ELAN_TAP_MAX_MOVE       30      /* pad units, about a millimetre */
-#define ELAN_TAP_MIN_MS         30
-#define ELAN_TAP_MAX_MS         200
+/* The real taps in the logs run 55 to 132 ms and move under thirty pad
+ * units, and the ones that were thrown away sat just outside the old window:
+ * a slow tap of 297 ms and 55 units. So the window opens upwards, and closes
+ * downwards instead, because the accidental ones are brushes of two or three
+ * frames. All three are in the registry, see TapMinMs.
+ */
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
 #define ELAN_DRAG_START_MOVE    25      /* a second tap has to move this much */
 #define ELAN_DRAG_START_MS      150     /* or stay still this long, to become a grab */
@@ -2486,9 +2559,9 @@ ElanHandleTouch(
             Device->FingerDown = FALSE;
 
             tap = (BOOLEAN)(Device->TapOnlyOne &&
-                            duration >= ELAN_TAP_MIN_MS &&
-                            duration <= ELAN_TAP_MAX_MS &&
-                            Device->TouchMoved <= ELAN_TAP_MAX_MOVE &&
+                            duration >= Device->TapMinMs &&
+                            duration <= Device->TapMaxMs &&
+                            Device->TouchMoved <= (LONG)Device->TapMaxMove &&
                             Device->HeldButtons == 0 &&
                             !liveOther &&
                             (Device->LastWheelMs == 0 ||
@@ -2935,6 +3008,9 @@ ElanBringUp(
     Device->Sensitivity = 40;      /* 50 felt fast on this pad */
     Device->RightZone = 60;         /* right 40 percent is a right click */
     Device->TapHoldMs = 150;        /* the click is held back this long */
+    Device->TapMinMs = 45;
+    Device->TapMaxMs = 320;
+    Device->TapMaxMove = 35;
     Device->TypingGuardMs = 200;    /* pad asleep right after a keypress */
     Device->InertiaOn = 1;
 

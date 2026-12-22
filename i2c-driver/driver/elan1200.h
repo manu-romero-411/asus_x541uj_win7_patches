@@ -280,6 +280,9 @@ typedef struct _ELAN1200_DEVICE
     UCHAR               HeldKind;           /* 0 left, 1 right */
     ULONG               RightZone;          /* percent; 100 disables */
     ULONG               TapHoldMs;          /* 0 sends the click at once */
+    ULONG               TapMinMs;           /* a brush is shorter than this */
+    ULONG               TapMaxMs;
+    ULONG               TapMaxMove;         /* pad units, about a millimetre */
     ULONG               TypingGuardMs;      /* pad asleep after a keypress */
     ULONG               InertiaOn;
     LONG                ScrollSign;         /* direction of the last notch */
