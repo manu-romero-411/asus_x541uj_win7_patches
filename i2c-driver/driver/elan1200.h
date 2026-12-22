@@ -333,6 +333,9 @@ typedef struct _ELAN1200_DEVICE
     ULONG               PalmMs;
     LONG                PalmMove;
     LONG                DragTravel;          /* how far the grab has travelled */
+    LONG                FailStreak;           /* reads in a row that failed */
+    BOOLEAN             RecoverRequested;
+    ULONG               RecoverTries;
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;
     LONG                TapAccX;            /* pointer travel during a tap */
@@ -387,6 +390,11 @@ ElanScanBus(
 
 ULONG
 ElanPciReadId(
+    _In_ ULONG DevFn
+    );
+
+NTSTATUS
+ElanPciKick(
     _In_ ULONG DevFn
     );
 

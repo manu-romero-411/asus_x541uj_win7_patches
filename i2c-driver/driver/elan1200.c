@@ -126,6 +126,11 @@ ElanStopConfigThread(
     );
 
 static VOID
+ElanRecover(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static VOID
 ElanSweepSystem(
     _Inout_ PVOID *BestDevice,
     _Inout_ PVOID *BestService,
@@ -1811,7 +1816,8 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v52"   /* this string has to show up in the log */
+#define ELAN_RECOVER_AFTER  50      /* reads in a row that mean "dead" */
+#define ELAN_VERSION        "v53"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2192,6 +2198,11 @@ ElanConfigThread(
         {
             break;
         }
+        if (device->RecoverRequested && device->Started)
+        {
+            ElanRecover(device);
+        }
+
         if (device->Started)
         {
             ElanRefreshSettings(device, TRUE);
@@ -2199,6 +2210,103 @@ ElanConfigThread(
     }
 
     PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* v53: bring the controller back from the dead.
+ *
+ * Runs at passive level, from the settings thread, because everything it does
+ * sleeps: a PCI power cycle, an I2C reset, a pad power-on. The polling DPC is
+ * stopped first so nothing touches the registers while they are unmapped and
+ * mapped again.
+ *
+ * The order matters: the block itself first (PCI), then the mapping, then the
+ * controller, then the pad. If the block does not answer at the PCI level
+ * there is no point going further, and the log says so.
+ */
+static VOID
+ElanRecover(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    NTSTATUS status;
+
+    Device->RecoverRequested = FALSE;
+
+    if (Device->RecoverTries >= 10)
+    {
+        DbgPrint("ELAN1200: recovery: ten tries and no luck, giving up until"
+                 " the driver or the machine is restarted\n");
+        return;
+    }
+    Device->RecoverTries++;
+
+    DbgPrint("ELAN1200: --- recovery attempt %lu, %ld reads failed ---\n",
+             Device->RecoverTries, Device->FailStreak);
+
+    /* the DPC must not read the pad while the mapping changes */
+    Device->Started = FALSE;
+    KeCancelTimer(&Device->PollTimer);
+    KeFlushQueuedDpcs();
+    KeCancelTimer(&Device->PollTimer);
+
+    status = ElanPciKick(Device->PciDevFn);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: recovery: the PCI block does not answer 0x%08lx\n",
+                 status);
+        goto restart_polling;
+    }
+
+    ElanUnmapController(Device);
+
+    status = ElanMapController(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: recovery: cannot map the controller 0x%08lx\n",
+                 status);
+        goto restart_polling;
+    }
+
+    status = ElanControllerInit(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: recovery: the controller does not answer 0x%08lx\n",
+                 status);
+        goto restart_polling;
+    }
+
+    KeStallExecutionProcessor(50000);       /* the pad needs a moment */
+
+    status = ElanProbeAddresses(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: recovery: nobody answers on the bus 0x%08lx\n",
+                 status);
+        goto restart_polling;
+    }
+
+    status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                             HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+    ElanDelayMs(60);
+
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: recovery: the pad does not power on 0x%08lx\n",
+                 status);
+        goto restart_polling;
+    }
+
+    Device->FailStreak = 0;
+    Device->ReadErrors = 0;
+    Device->RecoverTries = 0;
+    DbgPrint("ELAN1200: recovered: the controller and the pad answer again\n");
+
+restart_polling:
+
+    Device->Started = TRUE;
+    KeSetTimer(&Device->PollTimer,
+               RtlConvertLongToLargeInteger(-10 * 1000 * 10),
+               &Device->PollDpc);
 }
 
 static NTSTATUS
@@ -3265,13 +3373,32 @@ ElanReadInputReport(
     {
         /* Silent failures hid a whole session of nothing at all in v13. */
         InterlockedIncrement(&Device->ReadErrors);
+        Device->FailStreak++;
+
         if (Device->ReadErrors <= 5 || (Device->ReadErrors % 1000) == 0)
         {
             DbgPrint("ELAN1200: input read failed 0x%08lx (%ld so far)\n",
                      status, Device->ReadErrors);
         }
+
+        /* v53: after a resume from sleep the block can come back dead, and
+         * there is no power IRP in this mode to be told about it: the log 33
+         * shows five thousand failed reads in a row and nothing else. Fifty
+         * in a row is half a second of a dead controller, so ask the settings
+         * thread - which runs at passive level - to try to bring it back.
+         * Doing it here is not an option: this runs in a DPC.
+         */
+        if (Device->FailStreak >= ELAN_RECOVER_AFTER && !Device->RecoverRequested)
+        {
+            Device->RecoverRequested = TRUE;
+            DbgPrint("ELAN1200: %ld reads failed in a row, the controller looks"
+                     " gone: asking for a restart\n", Device->FailStreak);
+        }
         return;
     }
+
+    Device->FailStreak = 0;
+    Device->RecoverTries = 0;
 
     length = (USHORT)(buffer[0] | (buffer[1] << 8));
     if (length < 3 || length > sizeof(buffer))

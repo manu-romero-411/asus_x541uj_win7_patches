@@ -184,6 +184,111 @@ ElanPciPowerOn(
     return STATUS_NOT_SUPPORTED;
 }
 
+/* v53: after a resume from sleep the block can come back with its decode off
+ * and its power state anywhere, and nothing in this driver is part of the
+ * power path to be told about it. This puts the function through a full
+ * D3hot -> D0 cycle, turns decode and bus master back on, and asks the BAR how
+ * big it says it is now: if the number that comes back is nonsense, the block
+ * is not answering and there is nothing more to do from here.
+ *
+ * Everything is written back exactly as it was found, so running it on a
+ * healthy machine is a no-op apart from a power cycle of the function.
+ */
+NTSTATUS
+ElanPciKick(
+    _In_ ULONG DevFn
+    )
+{
+    ULONG status;
+    ULONG cmd;
+    ULONG cap;
+    ULONG guard;
+    ULONG pmcsr_off = 0;
+    ULONG pmcsr;
+    ULONG bar0;
+    ULONG bar1;
+    ULONG probe;
+    ULONG size0;
+    ULONG size1;
+
+    cmd  = ElanPciCfgReadDword(DevFn, 0x04);
+    bar0 = ElanPciCfgReadDword(DevFn, 0x10);
+    bar1 = ElanPciCfgReadDword(DevFn, 0x14);
+    DbgPrint("ELAN1200: recovery: command 0x%04lx, BAR0 0x%08lx 0x%08lx,"
+             " id %08lx\n", cmd & 0xFFFF, bar0, bar1,
+             ElanPciCfgReadDword(DevFn, 0x00));
+
+    status = ElanPciCfgReadDword(DevFn, 0x04) >> 16;
+    if ((status & ELAN_PCI_STATUS_CAPLIST) == 0)
+    {
+        DbgPrint("ELAN1200: recovery: no capability list\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    cap = ElanPciCfgReadDword(DevFn, 0x34) & 0xFC;
+    guard = 0;
+    while (cap != 0 && guard++ < 32)
+    {
+        ULONG header = ElanPciCfgReadDword(DevFn, cap);
+
+        if ((header & 0xFF) == 0x01)
+        {
+            pmcsr_off = cap + 4;
+            break;
+        }
+        cap = (header >> 8) & 0xFC;
+    }
+
+    if (pmcsr_off == 0)
+    {
+        DbgPrint("ELAN1200: recovery: no power management capability\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* --- mem decode off, then D3hot and back to D0 ----------------------- */
+    ElanPciCfgWriteDword(DevFn, 0x04, cmd & ~0x0006UL);
+    KeStallExecutionProcessor(1000);
+
+    pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
+    ElanPciCfgWriteDword(DevFn, pmcsr_off, (pmcsr & ~0x3UL) | 0x3);
+    KeStallExecutionProcessor(100000);      /* 100 ms in D3hot */
+    pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
+    ElanPciCfgWriteDword(DevFn, pmcsr_off, pmcsr & ~0x3UL);
+    KeStallExecutionProcessor(20000);       /* 20 ms to settle */
+    pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
+
+    /* --- what does the BAR say its size is now? -------------------------- */
+    ElanPciCfgWriteDword(DevFn, 0x10, 0xFFFFFFFFUL);
+    if (bar0 & 0x4)
+    {
+        ElanPciCfgWriteDword(DevFn, 0x14, 0xFFFFFFFFUL);
+    }
+    size0 = ElanPciCfgReadDword(DevFn, 0x10);
+    size1 = ElanPciCfgReadDword(DevFn, 0x14);
+    ElanPciCfgWriteDword(DevFn, 0x10, bar0);
+    if (bar0 & 0x4)
+    {
+        ElanPciCfgWriteDword(DevFn, 0x14, bar1);
+    }
+    probe = ElanPciCfgReadDword(DevFn, 0x10);
+
+    DbgPrint("ELAN1200: recovery: PMCSR 0x%04lx, BAR0 asks for %08lx"
+             " (%lu bytes), BAR1 %08lx, restored 0x%08lx\n",
+             pmcsr & 0xFFFF, size0, (~(size0 & ~0xFUL) + 1) & 0xFFFFFFF0UL,
+             size1, probe);
+
+    /* --- decode and bus master back on ----------------------------------- */
+    cmd = ElanPciCfgReadDword(DevFn, 0x04);
+    ElanPciCfgWriteDword(DevFn, 0x04, cmd | 0x0006UL);
+    KeStallExecutionProcessor(1000);
+
+    DbgPrint("ELAN1200: recovery: command 0x%04lx -> 0x%04lx\n",
+             cmd & 0xFFFF, ElanPciCfgReadDword(DevFn, 0x04) & 0xFFFF);
+
+    return ((size0 & 0xFFFFFFF0UL) == 0xFFFFFFF0UL) ?
+           STATUS_DEVICE_HARDWARE_ERROR : STATUS_SUCCESS;
+}
+
 /* Bring the LPSS block out of reset.
  *
  * drivers/mfd/intel-lpss.c does this before the I2C driver is allowed to touch

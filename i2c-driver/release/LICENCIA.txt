@@ -1,0 +1,20 @@
+ELAN1200 - licencia
+===================
+
+Copyright (C) 2026 Manuel Jesus Romero Mateos
+
+Este driver es software libre: puedes redistribuirlo y/o modificarlo bajo los
+terminos de la Licencia Publica General de GNU, version 3 o cualquier version
+posterior publicada por la Free Software Foundation.
+
+Se distribuye con la esperanza de que sea util, pero SIN NINGUNA GARANTIA,
+ni siquiera la garantia implicita de COMERCIALIZACION o de IDONEIDAD PARA UN
+FIN CONCRETO. Consulta la Licencia Publica General de GNU para mas detalles.
+
+El texto completo de la licencia:
+    https://www.gnu.org/licenses/gpl-3.0.txt
+    (o el fichero COPYING que acompana al codigo en el repositorio)
+
+Los ficheros elan1200.c y elan1200.h llevan la cabecera SPDX
+"GPL-3.0-or-later", que es lo que hace la licencia automatica para cualquiera
+que lea el codigo sin mirar este fichero.

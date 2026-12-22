@@ -1,0 +1,23 @@
+ELAN1200 - donde esta el codigo fuente
+======================================
+
+Este driver es software libre bajo GPL-3.0-or-later (ver LICENCIA.txt).
+
+El codigo fuente completo, con su historial de cambios, esta en el repositorio
+desde el que se publica esta release:
+
+    https://github.com/manu-romero-411/asus_x541uj_win7_patches
+
+Concretamente en la carpeta i2c-driver/ de la rama main:
+
+    i2c-driver/driver/elan1200.c      el driver
+    i2c-driver/driver/elan1200.h
+    i2c-driver/driver/dwi2c.c         el controlador I2C DesignWare
+    i2c-driver/driver/pio_x64.s
+    i2c-driver/driver/build-linux.sh  la compilacion cruzada
+
+La GPLv3 permite distribuir el binario desde el mismo sitio donde esta el
+codigo (seccion 6, apartado d): quien descarga este zip tiene el repositorio a
+un clic, en la misma pagina de la release. Si alguna vez esto se distribuye
+por un medio donde el codigo no este, hay que acompanar el fuente o una oferta
+por escrito de darlo.
