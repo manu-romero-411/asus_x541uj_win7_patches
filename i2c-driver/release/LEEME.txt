@@ -1,89 +1,76 @@
-ELAN1200 v63 - EL CODIGO DE ERROR DEL TAMANO, Y EL REINICIO QUE FALTA
-=====================================================================
+ELAN1200 v64 - EL TOUCHPAD ESTA VIVO. AHORA ES EL MODO
+======================================================
 
-Lo que dice el log 43
+Lo que dice el log 44, que son ocho lineas y valen oro
 ---------------------------------------------------------------------------
-Por fin se ve el reintento funcionando... y fallando en la primera llamada:
+    ELAN1200: irq=0 reports=33 changes=33 id=0x07 len=7 data=07 0d 40 01 ...
+    ELAN1200: the pad is answering as a mouse, not as a touchpad:
+              writing the mode again (3 of 5)
+    ELAN1200: irq=0 reports=34 changes=34 id=0x05 len=10 data=05 fd f4 01 ...
+    ELAN1200: irq=0 reports=35 ... id=0x03 len=12 ...
 
-    restart: cannot list the pci devices 0xc0000023, 25 needed
+El bloque I2C estaba ENCENDIDO, el panel estaba CONTESTANDO y el driver estaba
+leyendo informes suyos. Lo que pasa es que contestaba como raton (informes 0x03,
+0x05 y 0x07) en lugar de como touchpad (0x04), y los cinco reintentos del modo
+no lo cambiaban.
 
-0xC0000023 es STATUS_BUFFER_TOO_SMALL. O sea que esta version de Windows no
-contesta a la pregunta "cuanto sitio hace falta" con STATUS_INFO_LENGTH_MISMATCH
-sino con STATUS_BUFFER_TOO_SMALL, y yo solo aceptaba la primera. El mismo error
-de bulto que en la v62, con otro codigo. Ya estan los dos aceptados, y ademas la
-lista se vuelve a dimensionar si crece entre las dos llamadas.
+O sea: el problema del bloque, el que llevamos persiguiendo desde el log 37,
+esta resuelto con una linea del instalador: start= system. El driver arranca al
+principio en lugar de a los 25 segundos y llega al bloque antes de que se
+duerma. Eso es lo que ha cambiado entre el log 43 (muerto) y el 44 (vivo).
 
-Y una cosa mas que he puesto para no volver a ir a ciegas: si el dispositivo no
-aparece, el log ahora escribe las direcciones que SI ha visto:
-
-    restart: saw device FFFFFA8... at address 1400
-    restart: saw device FFFFFA8... at address 1500
-    ...
-
-Asi, si 1501 no esta donde creemos, lo veremos en la siguiente ronda.
-
-Lo que de verdad falta: reiniciar
+Y el error de la captura
 ---------------------------------------------------------------------------
-Y esto es culpa mia por no haberlo dicho bien. El paquete del dueno (elanown)
-se ha instalado DOS veces con el equipo en marcha, y las dos veces ha quedado en
-error 28. En Windows 7, atar un driver a un dispositivo que hasta ahora no tenia
-ninguno no siempre se hace en caliente: el paquete entra en la tienda, pero el
-dispositivo no lo carga hasta el arranque siguiente. Error 28 con el equipo en
-marcha es exactamente lo que se ve en ese caso.
+"Al archivo de instalacion del controlador para este dispositivo le falta una
+entrada necesaria." Ese mensaje es el que da Windows cuando el INF manda copiar
+un fichero con CopyFiles y no hay una seccion [SourceDisksFiles] diciendo de
+donde sale. Faltaba. Ya esta, con su [SourceDisksNames]. El INF de la v60 y la
+v61 estaba incompleto; pnputil no decia nada util, pero el Administrador de
+dispositivos si.
 
-Nunca lo has reiniciado despues de instalarlo. La v63 lo dice con todas las
-letras al final del instalador, porque es la mitad del asunto.
-
-Y por que el dueno es el unico camino
+Que cambia la v64
 ---------------------------------------------------------------------------
-En el log 39, el bloque desperto a las 39.52 con esto:
+1) EL MODO, CON NUMEROS. Cada escritura del modo dice ahora lo que devuelve y
+   lo que el panel deja en el registro de datos:
 
-    PCI command 0x0000
-    PMCSR 0x000b        <- en D3hot
-    D0 -> D0, PMCSR now 0x0008
-    LPSS resets 0x204: 0 -> 7, caps 0x2fc = 1
+       mode 1: switches 0x00000000
+       mode 1: button type 0x00000000
+       mode 1: mode 0x00000000
+       what the pad left in the data register ...
 
-Ese 0x000b es la clave: al deshabilitar el dispositivo, Windows lo mando a
-D3hot de verdad, y al habilitarlo lo trajo a D0 y con eso el bloque recibio
-corriente. Nuestro ciclo de PCI escribe D3hot igual... y siempre lee 0x0008:
-el sistema no le hace caso, porque el dueno de ese estado de energia es el
-administrador de energia de Windows, no un driver cualquiera que escriba en el
-espacio de configuracion. Solo un driver de funcion puede pedir ese ciclo.
+   Con eso se ve si el panel acepta la escritura y contesta, o si nos ignora.
 
-Por eso el dueno no es un extra: es el unico mecanismo que ha funcionado nunca.
+2) SE REINTENTA VEINTE VECES, no cinco. Y cada reintento hace un ciclo de
+   corriente completo al panel (SET_POWER off, 300 ms, on, 400 ms) antes de
+   escribir el modo, que es lo mas parecido a "desenchufarlo y enchufarlo" que
+   se puede hacer por I2C.
 
-Que cambia la v63
----------------------------------------------------------------------------
-1) Los dos codigos de "dime cuanto sitio" aceptados, y la lista reintentada.
-2) Las direcciones vistas, en el log, cuando no hay coincidencia.
-3) El driver se instala con start= system: arranca al principio del arranque en
-   lugar de a los 25 segundos, para llegar al bloque antes de que se duerma.
-   (En el log 40 el bloque estaba vivo a los 8.47 y aguanto 766 segundos porque
-   el driver lo leia cada 10 ms: si llegamos antes, puede que no haga falta
-   despertarlo.)
-4) El instalador pide el reinicio de forma explicita y explica por que.
+3) EL INF DEL DUENO, ARREGLADO. Si ahora entra, el bloque deja de apagarse
+   nunca, y todo esto sobra. Si no entra, el driver ya se defiende solo.
 
 Como se prueba
 ---------------------------------------------------------------------------
 1. Descomprime, 1-instalar-y-arrancar.bat como administrador.
-2. REINICIA. Sin reiniciar no vale.
-3. Tras reiniciar, abre DebugView (Capture Kernel) y no toques el touchpad
-   treinta segundos.
-4. Manda el log.
+2. REINICIA (el dueno lo necesita; el driver ya no).
+3. DebugView como administrador, Capture -^> Capture Kernel, ANTES de que
+   arranque el driver si puedes, y no toques el touchpad treinta segundos.
+4. Manda el log COMPLETO. El del 44 eran ocho lineas y he tenido que adivinar
+   media historia: con el completo se ve el arranque entero.
 
-Lo que hay que buscar, en este orden:
+Lo que hay que buscar:
 
-    ELAN1200OWN: v61: the device is ours, it stays in D0     <- el dueno
-    ELAN1200: restart: pci has N device objects, looking for 1501
-    ELAN1200: restart: telling PnP that device ... at 1501 is not well
-    ELAN1200: fast: the controller answered after N ms, writing the mode at once
+    ELAN1200OWN: v64: the device is ours        <- el dueno entro
+    reports=N ... id=0x04                        <- el panel en modo touchpad
+    mode 1: mode 0x00000000                      <- el modo se acepta
+    what the pad left in the data register ...   <- y lo que contesta
 
-Con la primera linea, el bloque no se apaga y el resto sobra. Con la tercera,
-tenemos el mecanismo. Y si solo sale "saw device ... at address 14xx", ya se
-donde esta el fallo y lo arreglo en una.
+Si sale "mode 1: mode 0x00000000" y aun asi los informes son 0x03/0x05/0x07, el
+panel acepta la orden y la ignora, y entonces el paso siguiente es escribir el
+modo por el otro camino (SET_REPORT por el registro de salida, no por el de
+comandos), que ya esta medio escrito en el driver.
 
 Lo que sigue igual
 ---------------------------------------------------------------------------
-- valores por defecto en todos los caminos, dos dedos, primer dedo manda
-- 1,2 s dormidos en D3hot en el ciclo de PCI, reanudacion por salto de reloj
+- el bloque se despierta y se recupera (restart + ventana rapida)
+- start= system, valores por defecto, dos dedos, primer dedo manda
 - sin comprobaciones de hash en el instalador

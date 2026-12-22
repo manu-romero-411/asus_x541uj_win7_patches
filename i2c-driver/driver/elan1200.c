@@ -1929,7 +1929,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v63"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v64"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2350,7 +2350,7 @@ ElanConfigThread(
         {
             ElanRecover(device);
         }
-        else if (device->Started && device->ModeFixTries < 5)
+        else if (device->Started && device->ModeFixTries < 20)
         {
             /* v55: the pad is talking, but not in touchpad mode. Two seconds
              * without a single 0x04 while other reports do arrive means it is
@@ -2366,7 +2366,7 @@ ElanConfigThread(
             {
                 device->ModeFixTries++;
                 DbgPrint("ELAN1200: the pad is answering as a mouse, not as a"
-                         " touchpad: writing the mode again (%lu of 5)\n",
+                         " touchpad: writing the mode again (%lu of 20)\n",
                          device->ModeFixTries);
 
                 if (device->ModeFixTries == 1)
@@ -2824,38 +2824,54 @@ ElanEnterTouchpadMode(
     mode[0] = 0x03;
     mode[1] = 0x00;
 
+    /* v64: every step is written down with its status and with whatever the
+     * pad left in the data register, because in the log 44 the pad was alive
+     * and answering - as a mouse - and the five retries of the old code turned
+     * into nothing without a single number to look at.
+     */
     switch (Step)
     {
     case 1:             /* switches, button type, mode: the full sequence */
-        ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+        DbgPrint("ELAN1200: mode 1: switches 0x%08lx\n", status);
         ElanDelayMs(60);
-        ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x07, buttonType, 2, 0);
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x07, buttonType, 2, 0);
+        DbgPrint("ELAN1200: mode 1: button type 0x%08lx\n", status);
         ElanDelayMs(60);
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        DbgPrint("ELAN1200: mode 1: mode 0x%08lx\n", status);
         break;
 
     case 2:             /* the mode on its own */
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        DbgPrint("ELAN1200: mode 2: mode alone 0x%08lx\n", status);
         break;
 
     case 3:             /* switches and mode, no button type */
-        ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+        DbgPrint("ELAN1200: mode 3: switches 0x%08lx\n", status);
         ElanDelayMs(80);
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        DbgPrint("ELAN1200: mode 3: mode 0x%08lx\n", status);
         break;
 
     default:            /* cold: power cycle the pad, then the mode */
-        ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
-                        HIDI2C_POWER_SLEEP);
-        ElanDelayMs(250);
-        ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
-                        HIDI2C_POWER_ON);
-        ElanDelayMs(200);
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
+                                 HIDI2C_POWER_SLEEP);
+        DbgPrint("ELAN1200: mode %lu: power off 0x%08lx\n", Step, status);
+        ElanDelayMs(300);
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
+                                 HIDI2C_POWER_ON);
+        DbgPrint("ELAN1200: mode %lu: power on 0x%08lx\n", Step, status);
+        ElanDelayMs(400);           /* v64: the pad is slower than we were */
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        DbgPrint("ELAN1200: mode %lu: mode 0x%08lx\n", Step, status);
         break;
     }
 
-    ElanDelayMs(80);
+    ElanReadCommandResponse(Device, "  what the pad left in the data register");
+
+    ElanDelayMs(120);
     return status;
 }
 

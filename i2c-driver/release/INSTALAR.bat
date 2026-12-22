@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ELAN1200 v63 - instalador
+title ELAN1200 v64 - instalador
 net session >nul 2>&1
 if errorlevel 1 (
     echo.
@@ -19,7 +19,7 @@ if /i "%~1"=="diag" (
 )
 
 echo ==================================================================
-echo   ELAN1200 v63 - instalacion
+echo   ELAN1200 v64 - instalacion
 echo ==================================================================
 echo.
 if exist "%SRC%" goto fichero_ok
@@ -93,7 +93,7 @@ echo.
 if defined DIAG (
     echo   Esta es la version CON LOG. Tras reiniciar, abre DebugView como
     echo   administrador, Capture -^> Capture Kernel, y busca
-    echo       ***** ELAN1200 v63
+    echo       ***** ELAN1200 v64
     echo.
 )
 echo   Lo que tiene que salir en el log, cada seis segundos:

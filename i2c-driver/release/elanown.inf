@@ -1,31 +1,43 @@
-; elanown.inf -- v60, the owner of the LPSS I2C block (8086:9d61)
+; elanown.inf -- v64, the owner of the LPSS I2C block (8086:9d61)
 ;
 ; This INF binds elanown.sys - a driver that does nothing at all except exist -
 ; to the I2C controller the ELAN1200 hangs from. It exists for one reason: a
 ; device with a function driver has a power policy owner, and that owner keeps
 ; it in D0. Without it Windows 7 leaves the block unclaimed and the platform
-; switches it off a hundred milliseconds after anything wakes it up, which is
-; what every log since the 37 shows.
+; switches it off a few seconds after anything stops touching it, which is what
+; every log from the 37 to the 43 shows.
+;
+; v64: the v60 INF was rejected by SetupAPI with "the driver installation file
+; for this device is missing a necessary entry ... written for Windows 95 or
+; later". That message is what Windows says when CopyFiles points at a file
+; section and there is no [SourceDisksFiles] saying where the file comes from.
+; It is there now, with [SourceDisksNames]. Nothing else changes.
 ;
 ; It does not touch memory, interrupts, threads or registers, so it cannot
 ; fight with elan1200.sys, which keeps reading the pad from its own service
 ; exactly as before. If this package is removed, the driver keeps working the
 ; way it works today.
 ;
-; Install with:  pnputil -i -a elanown.inf     (as administrator)
+; Install with:  pnputil -i -a elanown.inf     (as administrator, then reboot)
 
 [Version]
 Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%PROVIDER%
-DriverVer=12/22/2026,1.0.0.60
+DriverVer=12/22/2026,1.0.0.64
 ; No catalog: the image carries its own embedded Authenticode signature and the
 ; machine runs with test signing on (see 5-firma-y-arranque.bat).
 ;CatalogFile=elanown.cat
 
 [DestinationDirs]
 DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DISK_NAME%,,,""
+
+[SourceDisksFiles]
+elanown.sys = 1,,
 
 [Manufacturer]
 %PROVIDER%=OwnMfg,NTamd64.6.1
@@ -37,11 +49,17 @@ DefaultDestDir = 12
 [Own_Install.NT]
 CopyFiles=Own_CopyFiles
 
+[Own_Install.NT.hw]
+AddReg=Own_Hw
+
 [Own_Install.NT.Services]
 AddService=elanown,%SPSVCINST_ASSOCSERVICE%,Own_Service
 
 [Own_CopyFiles]
 elanown.sys
+
+[Own_Hw]
+HKR,,,,"%OWN.Desc%"
 
 [Own_Service]
 DisplayName=%OWN.SvcDesc%
@@ -52,5 +70,6 @@ ServiceBinary=%12%\elanown.sys
 
 [Strings]
 PROVIDER="ASUS X541UJ Windows 7 patches"
+DISK_NAME="ELAN1200 power keeper"
 OWN.Desc="ELAN1200 power keeper - LPSS I2C controller 8086:9d61"
 OWN.SvcDesc="ELAN1200 power keeper (keeps the I2C block in D0)"

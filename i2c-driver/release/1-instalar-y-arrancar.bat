@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ELAN1200 v63 - la version con log
+title ELAN1200 v64 - la version con log
 net session >nul 2>&1
 if errorlevel 1 (
     echo EJECUTA ESTE FICHERO COMO ADMINISTRADOR.
@@ -10,13 +10,13 @@ if errorlevel 1 (
 cd /d "%~dp0"
 
 echo ==================================================================
-echo   ELAN1200 v63 - version CON LOG ^(elan1200-diag.sys^)
+echo   ELAN1200 v64 - version CON LOG ^(elan1200-diag.sys^)
 echo ==================================================================
 echo.
 echo   Abre DebugView como administrador, Capture -^> Capture Kernel,
 echo   y comprueba que esta capturando. Luego vuelve aqui.
 echo.
-echo   En el log tiene que salir:  restart: pci has ...  y  ***** v63
+echo   En el log tiene que salir:  restart: pci has ...  y  ***** v64
 echo.
 pause
 echo.

@@ -33,7 +33,7 @@
 #include <ntddk.h>
 
 #define OWN_TAG     'nwOE'
-#define OWN_VERSION "v61"
+#define OWN_VERSION "v64"
 
 typedef struct _OWN_DEVICE_EXTENSION
 {
