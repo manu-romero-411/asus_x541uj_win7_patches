@@ -1,30 +1,37 @@
-; elan1200.inf -- ELAN1200 I2C-HID touchpad, Windows 7 x64/x86
+; elan1200.inf -- ELAN1200 I2C-HID touchpad, Windows 7 x64
 ;
-; M0 skeleton: installs as a plain function driver on ACPI\ELAN1200 so that the
-; driver can log its resources and read the HID descriptor. Once the HID
-; minidriver registration lands (M4) this INF changes to the hidclass model.
+; M0b: the driver installs on the LPSS I2C controller itself, not on the ACPI
+; touchpad node. Reason: on Windows 7 nothing enumerates the ACPI children of
+; the controller (that job belongs to the Intel Serial IO driver, which does
+; not exist for this chip), so ACPI\ELAN1200 is never created and there is
+; nothing to bind to. Owning the controller also removes the dependency on
+; Intel's Win7 driver, which exposes no public I2C interface anyway.
+;
+; The driver probes for the touchpad on 0x15 / 0x2C and, when it finds it,
+; talks HID-over-I2C directly. The controllers are 00:15.0 (9D60, usually
+; empty) and 00:15.1 (9D61, the one with the pad).
 
 [Version]
 Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%PROVIDER%
-; No catalog: the Linux cross-build path has no inf2cat, so elan1200.sys carries
-; its own embedded Authenticode signature. Uncomment when you build a .cat.
+DriverVer=12/22/2026,0.0.2.0
+; No catalog: the Linux cross-build path has no inf2cat, so elan1200.sys
+; carries its own embedded Authenticode signature.
 ;CatalogFile=elan1200.cat
-DriverVer=12/21/2026,0.0.1.0
 
 [DestinationDirs]
 DefaultDestDir = 12
 
 [Manufacturer]
-%PROVIDER%=ElanMfg,NTx86.6.1,NTamd64.6.1
-
-[ElanMfg.NTx86.6.1]
-%ELAN1200.Desc%=Elan1200_Install, ACPI\ELAN1200
+%PROVIDER%=ElanMfg,NTamd64.6.1
 
 [ElanMfg.NTamd64.6.1]
-%ELAN1200.Desc%=Elan1200_Install, ACPI\ELAN1200
+; I2C1 (00:15.1) hosts the ELAN1200; I2C0 is claimed too so the driver can
+; report "nobody answers here" instead of leaving an unknown device behind.
+%ELAN1200.Desc%=Elan1200_Install, PCI\VEN_8086&DEV_9D61
+%ELAN1200.Desc%=Elan1200_Install, PCI\VEN_8086&DEV_9D60
 
 [Elan1200_Install.NT]
 CopyFiles=Elan1200_CopyFiles
@@ -50,5 +57,5 @@ ServiceBinary=%12%\elan1200.sys
 
 [Strings]
 PROVIDER="ASUS X541UJ Windows 7 patches"
-ELAN1200.Desc="ELAN1200 I2C-HID Touchpad (experimental)"
+ELAN1200.Desc="ELAN1200 touchpad - LPSS I2C controller (experimental)"
 ELAN1200.SvcDesc="ELAN1200 I2C-HID Touchpad Driver"

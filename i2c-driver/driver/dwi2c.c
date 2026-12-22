@@ -54,66 +54,100 @@ DwWaitStatus(
     return STATUS_IO_TIMEOUT;
 }
 
-/* Locate the controller through PCI config space and map BAR0.
+/* Map BAR0 of the DesignWare controller.
  *
- * Reading config space directly keeps the M0 skeleton small. Once the driver
- * needs proper power management the BAR should come from the translated
- * resources of the PCI function instead.
+ * Two ways in:
+ *   - bound to the PCI device (M0b): the memory resource comes from
+ *     IRP_MN_START_DEVICE, which is the supported route and the one the INF in
+ *     this folder uses;
+ *   - bound to an ACPI child (older M0 layout): read BAR0 from PCI config space,
+ *     which keeps the skeleton independent of the parent stack.
  */
 NTSTATUS
 ElanMapController(
     _Inout_ PELAN1200_DEVICE Device
     )
 {
-    PCI_COMMON_CONFIG config;
-    ULONG bytesRead;
-    ULONG bar0;
     PHYSICAL_ADDRESS phys;
+    NTSTATUS status;
 
     Device->ControllerMapped = FALSE;
 
-    RtlZeroMemory(&config, sizeof(config));
-    bytesRead = HalGetBusDataByOffset(
-                    PCIConfiguration,
-                    ELAN_PCI_BUS,
-                    ELAN_PCI_DEVFN,
-                    &config,
-                    0,
-                    sizeof(config));
-
-    if (bytesRead < FIELD_OFFSET(PCI_COMMON_CONFIG, u.type0.BaseAddresses[0]) + sizeof(ULONG))
+    if (Device->Bar0FromPnp)
     {
-        DbgPrint("ELAN1200: PCI config read failed (%lu bytes)\n", bytesRead);
-        return STATUS_DEVICE_NOT_CONNECTED;
+        if (Device->Bar0Length < 0x1000)
+        {
+            DbgPrint("ELAN1200: memory resource too small (%lu bytes)\n",
+                     Device->Bar0Length);
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+
+        Device->Bar0 = MmMapIoSpace(Device->Bar0Physical,
+                                    Device->Bar0Length,
+                                    MmNonCached);
+        if (Device->Bar0 == NULL)
+        {
+            DbgPrint("ELAN1200: MmMapIoSpace(0x%I64x, %lu) failed\n",
+                     Device->Bar0Physical.QuadPart, Device->Bar0Length);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Device->ControllerMapped = TRUE;
+        DbgPrint("ELAN1200: BAR0 0x%I64x (%lu bytes) mapped at %p [from PnP]\n",
+                 Device->Bar0Physical.QuadPart, Device->Bar0Length, Device->Bar0);
+        return STATUS_SUCCESS;
     }
 
-    if (config.VendorID != ELAN_PCI_VENDOR || config.DeviceID != ELAN_PCI_DEVICE)
     {
-        DbgPrint("ELAN1200: unexpected PCI device %04x:%04x, wanted 8086:9d61\n",
-                 config.VendorID, config.DeviceID);
-        return STATUS_DEVICE_NOT_CONNECTED;
+        PCI_COMMON_CONFIG config;
+        ULONG bytesRead;
+        ULONG bar0;
+
+        RtlZeroMemory(&config, sizeof(config));
+        bytesRead = HalGetBusDataByOffset(PCIConfiguration,
+                                          ELAN_PCI_BUS,
+                                          ELAN_PCI_DEVFN,
+                                          &config,
+                                          0,
+                                          sizeof(config));
+
+        if (bytesRead < FIELD_OFFSET(PCI_COMMON_CONFIG, u.type0.BaseAddresses[0]) + sizeof(ULONG))
+        {
+            DbgPrint("ELAN1200: PCI config read failed (%lu bytes)\n", bytesRead);
+            return STATUS_DEVICE_NOT_CONNECTED;
+        }
+
+        if (config.VendorID != ELAN_PCI_VENDOR)
+        {
+            DbgPrint("ELAN1200: unexpected PCI vendor %04x (wanted 8086)\n",
+                     config.VendorID);
+            return STATUS_DEVICE_NOT_CONNECTED;
+        }
+
+        bar0 = config.u.type0.BaseAddresses[0] & ~0xFUL;
+        if (bar0 == 0 || bar0 == 0xFFFFFFFF)
+        {
+            DbgPrint("ELAN1200: BAR0 not assigned (0x%08lx)\n", bar0);
+            return STATUS_DEVICE_NOT_CONNECTED;
+        }
+
+        Device->Bar0Length = 0x1000;
+        phys.QuadPart = (LONGLONG)bar0;
+
+        Device->Bar0 = MmMapIoSpace(phys, Device->Bar0Length, MmNonCached);
+        if (Device->Bar0 == NULL)
+        {
+            DbgPrint("ELAN1200: MmMapIoSpace(0x%08lx) failed\n", bar0);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        Device->ControllerMapped = TRUE;
+        DbgPrint("ELAN1200: BAR0 0x%08lx mapped at %p [from config space]\n",
+                 bar0, Device->Bar0);
     }
 
-    bar0 = config.u.type0.BaseAddresses[0] & ~0xFUL;
-    if (bar0 == 0 || bar0 == 0xFFFFFFFF)
-    {
-        DbgPrint("ELAN1200: BAR0 not assigned (0x%08lx)\n", bar0);
-        return STATUS_DEVICE_NOT_CONNECTED;
-    }
-
-    Device->Bar0Length = 0x1000;
-    phys.QuadPart = (LONGLONG)bar0;
-
-    Device->Bar0 = MmMapIoSpace(phys, Device->Bar0Length, MmNonCached);
-    if (Device->Bar0 == NULL)
-    {
-        DbgPrint("ELAN1200: MmMapIoSpace(0x%08lx) failed\n", bar0);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Device->ControllerMapped = TRUE;
-    DbgPrint("ELAN1200: BAR0 0x%08lx mapped at %p\n", bar0, Device->Bar0);
-    return STATUS_SUCCESS;
+    status = STATUS_SUCCESS;
+    return status;
 }
 
 VOID
@@ -156,6 +190,17 @@ ElanControllerInit(
              " (tx fifo %lu, rx fifo %lu)\n",
              compType, compVersion, compParam,
              ((compParam >> 16) & 0xFF) + 1, ((compParam >> 8) & 0xFF) + 1);
+
+    /* Intel LPSS vendor block: on some BIOSes the controller is left with
+     * clock gating or a pending reset, which makes every transfer fail with
+     * TX_ABRT. Logged, not modified (yet).
+     */
+    if (Device->Bar0Length >= LPSS_PRIV_BASE + 8)
+    {
+        DbgPrint("ELAN1200: LPSS priv 0x%03x = 0x%08lx, resets 0x%03x = 0x%08lx\n",
+                 LPSS_PRIV_BASE, DwRead(Device, LPSS_PRIV_BASE),
+                 LPSS_PRIV_RESETS, DwRead(Device, LPSS_PRIV_RESETS));
+    }
 
     DwWrite(Device, DW_IC_ENABLE, 0);
     (VOID)DwWaitStatus(Device, DW_IC_STATUS_MST_ACTIVITY, FALSE);
@@ -204,6 +249,13 @@ ElanI2cTransfer(
     {
         return STATUS_DEVICE_NOT_READY;
     }
+
+    if (Device->SlaveAddress == 0)
+    {
+        Device->SlaveAddress = ELAN_I2C_ADDR;
+    }
+
+    DwWrite(Device, DW_IC_TAR, Device->SlaveAddress);
 
     /* --- transmit --- */
     for (i = 0; i < TxLen; i++)
@@ -266,12 +318,62 @@ ElanI2cTransfer(
     abort = DwRead(Device, DW_IC_TX_ABRT_SOURCE);
     if (abort != 0)
     {
-        DbgPrint("ELAN1200: transfer aborted, TX_ABRT_SOURCE 0x%08lx\n", abort);
+        /* Polling a device that has nothing to say produces NAKs; log the
+         * first few and then one in a hundred so the log stays readable.
+         */
+        if ((InterlockedIncrement(&Device->AbortCount) % 100) == 1)
+        {
+            DbgPrint("ELAN1200: transfer aborted (%ld so far), TX_ABRT_SOURCE 0x%08lx\n",
+                     Device->AbortCount, abort);
+        }
         DwRead(Device, DW_IC_CLR_TX_ABRT);
+        DwRead(Device, DW_IC_CLR_INTR);
         return STATUS_IO_DEVICE_ERROR;
     }
 
     return STATUS_SUCCESS;
+}
+
+/* Probe the addresses an ELAN touchpad may answer on. A read of the HID
+ * descriptor register is the cheapest check that also verifies the frame
+ * (0x1E 0x00 length header).
+ */
+NTSTATUS
+ElanProbeAddresses(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    static const USHORT candidates[] = { ELAN_I2C_ADDR, ELAN_I2C_ADDR_ALT };
+    UCHAR probe[4];
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(candidates); i++)
+    {
+        NTSTATUS status;
+
+        Device->SlaveAddress = candidates[i];
+        RtlZeroMemory(probe, sizeof(probe));
+
+        status = ElanReadRegister(Device, ELAN_HID_DESC_REG, probe, sizeof(probe));
+        if (NT_SUCCESS(status))
+        {
+            DbgPrint("ELAN1200: device answers at 0x%02x (%02x %02x %02x %02x)\n",
+                     candidates[i], probe[0], probe[1], probe[2], probe[3]);
+
+            if (probe[0] == 0x1E && probe[1] == 0x00)
+            {
+                return STATUS_SUCCESS;
+            }
+        }
+        else
+        {
+            DbgPrint("ELAN1200: no answer at 0x%02x (0x%08lx)\n",
+                     candidates[i], status);
+        }
+    }
+
+    Device->SlaveAddress = ELAN_I2C_ADDR;
+    return STATUS_DEVICE_NOT_CONNECTED;
 }
 
 NTSTATUS

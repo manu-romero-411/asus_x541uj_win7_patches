@@ -1,11 +1,18 @@
 /* elan1200.c -- ELAN1200 I2C-HID touchpad driver for Windows 7
  *
- * M0/M1/M3 skeleton:
- *   - binds ACPI\ELAN1200 (the node already exists on this machine)
- *   - maps the DesignWare I2C controller and initialises it for 400 kHz
- *   - hooks the touchpad interrupt (ACPI Interrupt() resource, level, low)
- *   - reads the HID descriptor and the report descriptor, logs them
- *   - reads input reports in the DPC and logs report IDs
+ * M0b/M1/M3 skeleton:
+ *   - binds the LPSS I2C controller itself (PCI\VEN_8086&DEV_9D61), because on
+ *     Windows 7 nothing enumerates the ACPI touchpad node that hangs below it;
+ *     in that mode the BAR comes from the translated resources of the PCI
+ *     function and the pad IRQ (a GPIO line) is not available, so the reports
+ *     are read by polling;
+ *   - probes the I2C bus for the pad, reads the HID descriptor and the report
+ *     descriptor, powers the pad on and resets it;
+ *   - reads input reports and logs report IDs.
+ *
+ * The older layout (bind ACPI\ELAN1200 and use its Interrupt() resource) is
+ * still supported by this code, but the INF in this folder now targets the
+ * controller: that is the only configuration that exists on a stock Windows 7.
  *
  * Not implemented yet: HID minidriver registration (M4), power management (M6).
  * See ../docs/06-windows7-driver-design.md for the plan.
@@ -64,6 +71,141 @@ DriverEntry(
     return STATUS_SUCCESS;
 }
 
+/* Ask the PDO who we are bound to, so the log says which controller this is.
+ * The hardware id looks like PCI\VEN_8086&DEV_9D61&SUBSYS_18D01043&REV_21, so
+ * the four hex digits after "DEV_" identify the controller (9D61 = I2C1).
+ */
+static VOID
+ElanQueryPciIdentity(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    WCHAR buffer[256];
+    ULONG length = 0;
+    ULONG i;
+    ULONG end;
+    NTSTATUS status;
+
+    status = IoGetDeviceProperty(Device->PhysicalDeviceObject,
+                                 DevicePropertyHardwareID,
+                                 sizeof(buffer),
+                                 buffer,
+                                 &length);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: no hardware id on the PDO (0x%08lx)\n", status);
+        return;
+    }
+
+    buffer[RTL_NUMBER_OF(buffer) - 1] = L'\0';
+
+    for (end = 0; end < RTL_NUMBER_OF(buffer) && buffer[end] != L'\0'; end++)
+    {
+        /* find the end of the first id */
+    }
+
+    DbgPrint("ELAN1200: PDO hardware id %ws\n", buffer);
+
+    for (i = 0; i + 8 <= end; i++)
+    {
+        if (buffer[i]     == L'D' && buffer[i + 1] == L'E' &&
+            buffer[i + 2] == L'V' && buffer[i + 3] == L'_')
+        {
+            USHORT value = 0;
+            ULONG k;
+
+            for (k = 0; k < 4; k++)
+            {
+                WCHAR ch = buffer[i + 4 + k];
+                USHORT digit;
+
+                if (ch >= L'0' && ch <= L'9')       digit = (USHORT)(ch - L'0');
+                else if (ch >= L'A' && ch <= L'F')  digit = (USHORT)(ch - L'A' + 10);
+                else if (ch >= L'a' && ch <= L'f')  digit = (USHORT)(ch - L'a' + 10);
+                else break;
+
+                value = (USHORT)((value << 4) | digit);
+            }
+
+            if (k == 4)
+            {
+                Device->PciDeviceId = value;
+                break;
+            }
+        }
+    }
+
+    Device->PciVendorId = ELAN_PCI_VENDOR;
+
+    if (Device->PciDeviceId == ELAN_PCI_DEVICE)
+    {
+        DbgPrint("ELAN1200: controller %04x:%04x (I2C1, the one with the pad)\n",
+                 Device->PciVendorId, Device->PciDeviceId);
+    }
+    else if (Device->PciDeviceId == ELAN_PCI_DEVICE_ALT)
+    {
+        DbgPrint("ELAN1200: controller %04x:%04x (I2C0, usually empty)\n",
+                 Device->PciVendorId, Device->PciDeviceId);
+    }
+    else
+    {
+        DbgPrint("ELAN1200: controller %04x:%04x (unexpected)\n",
+                 Device->PciVendorId, Device->PciDeviceId);
+    }
+}
+
+/* Pull the memory window of the controller out of the translated resources. */
+static VOID
+ElanCollectResources(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_opt_ PCM_RESOURCE_LIST ResourcesTranslated
+    )
+{
+    ULONG i;
+    ULONG j;
+
+    if (ResourcesTranslated == NULL)
+    {
+        DbgPrint("ELAN1200: no translated resource list\n");
+        return;
+    }
+
+    for (i = 0; i < ResourcesTranslated->Count; i++)
+    {
+        PCM_FULL_RESOURCE_DESCRIPTOR full = &ResourcesTranslated->List[i];
+
+        for (j = 0; j < full->PartialResourceList.Count; j++)
+        {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR part =
+                &full->PartialResourceList.PartialDescriptors[j];
+
+            switch (part->Type)
+            {
+            case CmResourceTypeMemory:
+                DbgPrint("ELAN1200: resource memory 0x%I64x length 0x%lx\n",
+                         part->u.Memory.Start.QuadPart, part->u.Memory.Length);
+                if (!Device->Bar0FromPnp)
+                {
+                    Device->Bar0Physical = part->u.Memory.Start;
+                    Device->Bar0Length   = part->u.Memory.Length;
+                    Device->Bar0FromPnp  = TRUE;
+                }
+                break;
+
+            case CmResourceTypeInterrupt:
+                DbgPrint("ELAN1200: resource interrupt vector %lu level %lu\n",
+                         part->u.Interrupt.Vector, part->u.Interrupt.Level);
+                break;
+
+            default:
+                break;
+            }
+        }
+    }
+
+    Device->ControllerMode = Device->Bar0FromPnp;
+}
+
 static NTSTATUS
 ElanAddDevice(
     _In_ PDRIVER_OBJECT DriverObject,
@@ -100,6 +242,8 @@ ElanAddDevice(
         IoDeleteDevice(deviceObject);
         return STATUS_NO_SUCH_DEVICE;
     }
+
+    ElanQueryPciIdentity(device);
 
     deviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 
@@ -302,6 +446,10 @@ ElanStartDevice(
     USHORT reportDescLength;
     USHORT reportDescRegister;
 
+    ElanCollectResources(Device, ResourcesTranslated);
+    DbgPrint("ELAN1200: mode %s\n",
+             Device->ControllerMode ? "controller (PCI)" : "acpi child");
+
     status = ElanMapController(Device);
     if (!NT_SUCCESS(status))
     {
@@ -311,6 +459,18 @@ ElanStartDevice(
     status = ElanControllerInit(Device);
     if (!NT_SUCCESS(status))
     {
+        DbgPrint("ELAN1200: controller init failed 0x%08lx\n", status);
+        ElanUnmapController(Device);
+        return status;
+    }
+
+    /* --- M0b: is the pad really behind this controller? --- */
+    status = ElanProbeAddresses(Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: nobody answers on this controller, giving up"
+                 " (this controller does not host the touchpad)\n");
+        ElanUnmapController(Device);
         return status;
     }
 
@@ -363,12 +523,20 @@ ElanStartDevice(
     ElanSendCommand(Device, HIDI2C_CMD_RESET, FALSE, 0);
     ElanDelayMs(200);
 
-    /* --- M3: interrupt, or the polling fallback --- */
+    /* --- M3: interrupt, or the polling fallback ---
+     * In controller mode the pad's data-ready line is a GPIO, not a PCI
+     * interrupt: there is nothing sensible to connect, so poll at 100 Hz.
+     */
     Device->Started = TRUE;
-    status = ElanConnectInterrupt(Device, ResourcesTranslated);
+    status = STATUS_DEVICE_HARDWARE_ERROR;
+    if (!Device->ControllerMode)
+    {
+        status = ElanConnectInterrupt(Device, ResourcesTranslated);
+    }
     if (!NT_SUCCESS(status))
     {
-        DbgPrint("ELAN1200: falling back to polling\n");
+        DbgPrint("ELAN1200: polling every 10 ms (%s)\n",
+                 Device->ControllerMode ? "controller mode" : "no interrupt");
         Device->PollingMode = TRUE;
         KeInitializeTimer(&Device->PollTimer);
         KeInitializeDpc(&Device->PollDpc, ElanPollDpc, Device);

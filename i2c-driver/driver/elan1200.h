@@ -66,11 +66,24 @@
 #define HIDI2C_POWER_ON         0x0000
 #define HIDI2C_POWER_SLEEP      0x0001
 
-/* --- PCI location of the I2C controller (Sunrise Point-LP I2C1) --- */
+/* --- PCI location of the I2C controller (Sunrise Point-LP / Kaby Lake LPSS) ---
+ * The driver installs on the controller itself (PCI\VEN_8086&DEV_9D61), not on
+ * the ACPI touchpad node: on Windows 7 nothing enumerates the ACPI children of
+ * the LPSS controller, so the touchpad node never exists. Owning the controller
+ * also removes any dependency on the Intel Serial IO driver.
+ */
 #define ELAN_PCI_VENDOR         0x8086
-#define ELAN_PCI_DEVICE         0x9D61
+#define ELAN_PCI_DEVICE         0x9D61      /* I2C1, 00:15.1 - the touchpad */
+#define ELAN_PCI_DEVICE_ALT     0x9D60      /* I2C0, 00:15.0 - usually empty */
 #define ELAN_PCI_BUS            0
 #define ELAN_PCI_DEVFN          ((0x15 << 3) | 0x1)   /* 00:15.1 */
+
+/* LPSS private register window (Intel vendor block inside BAR0) */
+#define LPSS_PRIV_BASE          0x200
+#define LPSS_PRIV_RESETS        0x204
+
+/* Slave addresses probed on start (ELAN uses 0x15 or 0x2C depending on model) */
+#define ELAN_I2C_ADDR_ALT       0x2C
 
 /* --- DesignWare I2C registers, BAR0 relative (docs/05) --- */
 #define DW_IC_CON               0x00
@@ -122,9 +135,19 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             Started;
     BOOLEAN             ControllerMapped;
 
+    /* PCI identity of the controller we are bound to */
+    USHORT              PciVendorId;
+    USHORT              PciDeviceId;
+    BOOLEAN             ControllerMode;     /* TRUE when bound to the PCI device */
+
     /* DesignWare controller */
     PVOID               Bar0;
     ULONG               Bar0Length;
+    PHYSICAL_ADDRESS    Bar0Physical;
+    BOOLEAN             Bar0FromPnp;
+
+    /* I2C slave in use (probed at start) */
+    USHORT              SlaveAddress;
 
     /* interrupt */
     PKINTERRUPT         Interrupt;
@@ -135,6 +158,7 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             IrqConnected;
     volatile LONG       IrqCount;
     volatile LONG       ReportCount;
+    volatile LONG       AbortCount;
     KDPC                ReportDpc;
     ULONG               LastReportId;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
@@ -148,6 +172,11 @@ typedef struct _ELAN1200_DEVICE
 /* --- dwi2c.c --- */
 NTSTATUS
 ElanMapController(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+NTSTATUS
+ElanProbeAddresses(
     _Inout_ PELAN1200_DEVICE Device
     );
 

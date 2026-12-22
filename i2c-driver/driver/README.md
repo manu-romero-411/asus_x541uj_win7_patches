@@ -4,18 +4,36 @@ Windows 7 WDM driver skeleton for the ELAN1200 I²C-HID touchpad. It does **not*
 HID device yet (that is M4); it proves the hardware path end to end and logs everything it
 finds.
 
+## Binding model (M0b)
+
+The driver installs on the **LPSS I²C controller** (`PCI\VEN_8086&DEV_9D61`), not on the
+ACPI touchpad node. On a stock Windows 7 `ACPI\ELAN1200` never appears: the ACPI children
+of the controller are enumerated by Intel's Serial IO driver, which does not support this
+chip, so there is no device to bind to (verified on the reference machine: 23 ACPI nodes,
+none of them the touchpad, `iaLPSS2i_I2C` absent). Owning the controller also avoids the
+other dead end: Intel's Windows 7 driver exposes no public I²C interface (no SpbCx).
+
+Consequences of this model: BAR0 comes from the translated resources of the PCI function,
+and the pad's data-ready line is a GPIO, not one of our interrupts, so reports are read by
+polling at 100 Hz until M5 wires up the GPIO line.
+
+The older ACPI-child mode is still compiled in (bind `ACPI\ELAN1200` and use its
+`Interrupt()` resource); the INF is what decides.
+
 ## What it does on start
 
-1. Maps BAR0 of `PCI\VEN_8086&DEV_9D61` (read straight from config space, so no PCI
-   driver dependency) and checks `IC_COMP_TYPE == 0x44570140`.
-2. Initialises the DesignWare controller for 400 kHz / 120 MHz.
-3. Reads the 30-byte HID descriptor from register `0x0001` and validates `0x1E 0x00`.
+1. Reads the hardware id of the PDO, maps the controller's memory window and checks
+   `IC_COMP_TYPE == 0x44570140`.
+2. Initialises the DesignWare controller for 400 kHz / 120 MHz and logs the Intel LPSS
+   private registers (`0x200`, `0x204`) that a BIOS can leave in a bad state.
+3. Probes `0x15` and `0x2C` for the pad; on the one that answers, reads the 30-byte HID
+   descriptor from register `0x0001` and validates `0x1E 0x00`.
 4. Reads the first bytes of the report descriptor from register `0x0002`
    (expects `05 01 09 02 a1 01`).
 5. Sends `SET_POWER(ON)` and `RESET`.
-6. Connects the interrupt from the translated ACPI resource (level, active low, GSI 109)
-   and, in the DPC, reads 16 bytes from register `0x0003`. Falls back to a 10 ms polling
-   timer if no interrupt resource is offered.
+6. In controller mode, reads 16 bytes from register `0x0003` from a 10 ms polling timer (the
+   DPC runs the transfer at DISPATCH_LEVEL: ~2 % of one core). In ACPI-child mode it
+   connects the interrupt from the translated resource instead.
 7. Logs every 50th report, including report ID and the first bytes.
 
 ## Layout
@@ -77,12 +95,17 @@ bcdedit /dbgsettings serial debugport:1 baudrate:115200
 
 ```
 ELAN1200: DriverEntry
+ELAN1200: PDO hardware id PCI\VEN_8086&DEV_9D61&SUBSYS_18D01043&REV_21
+ELAN1200: controller 8086:9d61 (I2C1, the one with the pad)
 ELAN1200: AddDevice, PDO 86xxxxxx lower 87xxxxxx
-ELAN1200: BAR0 0xef336000 mapped at FExxxxxx
+ELAN1200: resource memory 0xf7... length 0x1000
+ELAN1200: mode controller (PCI)
+ELAN1200: BAR0 0xf7... (4096 bytes) mapped at FExxxxxx [from PnP]
+ELAN1200: device answers at 0x15 (1e 00 .. ..)
 ELAN1200: DesignWare type 0x44570140 version 0x3131312a param 0x00xxxxxx (tx fifo .., rx fifo ..)
 ELAN1200: HID descriptor ok: report desc 356 bytes at 0x0002, input 0x0003, max input 16, cmd 0x0005, data 0x0006, vid 04f3 pid 3045 ver 0011
 ELAN1200: report descriptor starts 05 01 09 02 a1 01 (expect 05 01 09 02 a1 01)
-ELAN1200: interrupt vector ... level ... mode level polarity active-low
+ELAN1200: polling every 10 ms (controller mode)
 ELAN1200: started
 ELAN1200: irq=51 reports=51 id=0x04 len=16 data=04 03 d7 ...
 ```
