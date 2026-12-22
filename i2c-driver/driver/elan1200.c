@@ -655,8 +655,18 @@ ElanBringUp(
         return status;
     }
 
+    /* The pad is powered by the LPSS reset we just deasserted and needs a
+     * moment before it answers like a HID device.
+     */
+    KeStallExecutionProcessor(50000);       /* 50 ms */
+
     /* --- M0b: is the pad really behind this controller? --- */
     status = ElanProbeAddresses(Device);
+    if (!NT_SUCCESS(status))
+    {
+        KeStallExecutionProcessor(100000);  /* 100 ms and once more */
+        status = ElanProbeAddresses(Device);
+    }
     if (!NT_SUCCESS(status))
     {
         DbgPrint("ELAN1200: nobody answers on this controller, giving up"

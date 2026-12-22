@@ -401,19 +401,32 @@ ElanControllerInit(
     (VOID)DwWaitStatus(Device, DW_IC_STATUS_MST_ACTIVITY, FALSE);
     DwRead(Device, DW_IC_CLR_INTR);
 
+    /* Standard mode, about 107 kHz on a 120 MHz LPSS clock.
+     *
+     * The fast-mode dividers used before (0x48/0x9c -> about 526 kHz on the
+     * same clock) are above the 400 kHz limit of the pad and produced a
+     * deterministic four-byte answer that was not the descriptor. Slow down
+     * first, then speed up once the protocol is known to work.
+     */
     DwWrite(Device, DW_IC_CON,
-            DW_IC_CON_MASTER | DW_IC_CON_SPEED_FAST |
+            DW_IC_CON_MASTER | DW_IC_CON_SPEED_STANDARD |
             DW_IC_CON_RESTART_EN | DW_IC_CON_SLAVE_DISABLE);
     DwWrite(Device, DW_IC_TAR, ELAN_I2C_ADDR);
-    DwWrite(Device, DW_IC_FS_SCL_HCNT, 0x48);
-    DwWrite(Device, DW_IC_FS_SCL_LCNT, 0x9C);
-    DwWrite(Device, DW_IC_SDA_HOLD, 0x1C);
+    DwWrite(Device, DW_IC_FS_SCL_HCNT, ELAN_SCL_HCNT);
+    DwWrite(Device, DW_IC_FS_SCL_LCNT, ELAN_SCL_LCNT);
+    DwWrite(Device, DW_IC_SDA_HOLD, ELAN_SDA_HOLD);
     DwWrite(Device, DW_IC_RX_TL, 0);
     DwWrite(Device, DW_IC_TX_TL, 0);
     DwWrite(Device, DW_IC_INTR_MASK, 0);
 
     DwWrite(Device, DW_IC_ENABLE, 1);
     KeStallExecutionProcessor(10);
+
+    DbgPrint("ELAN1200: IC_CON 0x%08lx, SCL HCNT 0x%lx LCNT 0x%lx, SDA hold 0x%lx\n",
+             DwRead(Device, DW_IC_CON),
+             DwRead(Device, DW_IC_FS_SCL_HCNT),
+             DwRead(Device, DW_IC_FS_SCL_LCNT),
+             DwRead(Device, DW_IC_SDA_HOLD));
 
     if ((DwRead(Device, DW_IC_ENABLE_STATUS) & 1) == 0)
     {
@@ -533,41 +546,71 @@ ElanI2cTransfer(
  * descriptor register is the cheapest check that also verifies the frame
  * (0x1E 0x00 length header).
  */
+static const char *
+ElanFrameName(
+    _In_ UCHAR Frame
+    )
+{
+    switch (Frame)
+    {
+    case ELAN_FRAME_LE16: return "reg16 le";
+    case ELAN_FRAME_BE16: return "reg16 be";
+    case ELAN_FRAME_BYTE: return "reg8";
+    default:              return "bare read";
+    }
+}
+
 NTSTATUS
 ElanProbeAddresses(
     _Inout_ PELAN1200_DEVICE Device
     )
 {
-    static const USHORT candidates[] = { ELAN_I2C_ADDR, ELAN_I2C_ADDR_ALT };
-    UCHAR probe[4];
-    ULONG i;
+    static const USHORT addresses[] = { ELAN_I2C_ADDR, ELAN_I2C_ADDR_ALT };
+    static const UCHAR  frames[]    = { ELAN_FRAME_LE16, ELAN_FRAME_BE16,
+                                        ELAN_FRAME_BYTE, ELAN_FRAME_NONE };
+    UCHAR probe[8];
+    ULONG a;
+    ULONG f;
 
-    for (i = 0; i < RTL_NUMBER_OF(candidates); i++)
+    for (a = 0; a < RTL_NUMBER_OF(addresses); a++)
     {
-        NTSTATUS status;
-
-        Device->SlaveAddress = candidates[i];
-        RtlZeroMemory(probe, sizeof(probe));
-
-        status = ElanReadRegister(Device, ELAN_HID_DESC_REG, probe, sizeof(probe));
-        if (NT_SUCCESS(status))
+        for (f = 0; f < RTL_NUMBER_OF(frames); f++)
         {
-            DbgPrint("ELAN1200: device answers at 0x%02x (%02x %02x %02x %02x)\n",
-                     candidates[i], probe[0], probe[1], probe[2], probe[3]);
+            NTSTATUS status;
 
-            if (probe[0] == 0x1E && probe[1] == 0x00)
+            Device->SlaveAddress  = addresses[a];
+            Device->RegisterFrame = frames[f];
+            RtlZeroMemory(probe, sizeof(probe));
+
+            status = ElanReadRegister(Device, ELAN_HID_DESC_REG,
+                                      probe, sizeof(probe));
+
+            if (NT_SUCCESS(status))
             {
-                return STATUS_SUCCESS;
+                DbgPrint("ELAN1200: 0x%02x %s -> %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                         addresses[a], ElanFrameName(frames[f]),
+                         probe[0], probe[1], probe[2], probe[3],
+                         probe[4], probe[5], probe[6], probe[7]);
+
+                if (probe[0] == 0x1E && probe[1] == 0x00)
+                {
+                    DbgPrint("ELAN1200: descriptor header found with %s at 0x%02x\n",
+                             ElanFrameName(frames[f]), addresses[a]);
+                    return STATUS_SUCCESS;
+                }
             }
-        }
-        else
-        {
-            DbgPrint("ELAN1200: no answer at 0x%02x (0x%08lx)\n",
-                     candidates[i], status);
+            else
+            {
+                DbgPrint("ELAN1200: 0x%02x %s -> no answer 0x%08lx\n",
+                         addresses[a], ElanFrameName(frames[f]), status);
+            }
+
+            KeStallExecutionProcessor(2000);
         }
     }
 
-    Device->SlaveAddress = ELAN_I2C_ADDR;
+    Device->SlaveAddress  = ELAN_I2C_ADDR;
+    Device->RegisterFrame = ELAN_FRAME_LE16;
     return STATUS_DEVICE_NOT_CONNECTED;
 }
 
@@ -581,10 +624,25 @@ ElanReadRegister(
 {
     UCHAR reg[2];
 
-    reg[0] = (UCHAR)(Register & 0xFF);
-    reg[1] = (UCHAR)(Register >> 8);
+    switch (Device->RegisterFrame)
+    {
+    case ELAN_FRAME_BE16:
+        reg[0] = (UCHAR)(Register >> 8);
+        reg[1] = (UCHAR)(Register & 0xFF);
+        return ElanI2cTransfer(Device, reg, 2, Buffer, Length);
 
-    return ElanI2cTransfer(Device, reg, sizeof(reg), Buffer, Length);
+    case ELAN_FRAME_BYTE:
+        reg[0] = (UCHAR)(Register & 0xFF);
+        return ElanI2cTransfer(Device, reg, 1, Buffer, Length);
+
+    case ELAN_FRAME_NONE:
+        return ElanI2cTransfer(Device, NULL, 0, Buffer, Length);
+
+    default:
+        reg[0] = (UCHAR)(Register & 0xFF);
+        reg[1] = (UCHAR)(Register >> 8);
+        return ElanI2cTransfer(Device, reg, sizeof(reg), Buffer, Length);
+    }
 }
 
 NTSTATUS

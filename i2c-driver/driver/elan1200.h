@@ -87,6 +87,23 @@
 /* Slave addresses probed on start (ELAN uses 0x15 or 0x2C depending on model) */
 #define ELAN_I2C_ADDR_ALT       0x2C
 
+/* SCL timing for a 120 MHz LPSS clock, standard mode (~107 kHz).
+ * HCNT 520 + LCNT 600 = 1120 clocks per bit period.
+ */
+#define ELAN_SCL_HCNT           0x208
+#define ELAN_SCL_LCNT           0x258
+#define ELAN_SDA_HOLD           0x40
+
+/* How the 16-bit register address is put on the wire before a read. The
+ * HID-over-I2C spec says little-endian, but the pad on this board answers a
+ * different question to the standard frame, so every candidate is tried and
+ * the one that returns the descriptor header (1E 00) is the one kept.
+ */
+#define ELAN_FRAME_LE16         0
+#define ELAN_FRAME_BE16         1
+#define ELAN_FRAME_BYTE         2
+#define ELAN_FRAME_NONE         3
+
 /* --- DesignWare I2C registers, BAR0 relative (docs/05) --- */
 #define DW_IC_CON               0x00
 #define DW_IC_TAR               0x04
@@ -114,6 +131,7 @@
 
 /* IC_CON bits */
 #define DW_IC_CON_MASTER            0x00000001
+#define DW_IC_CON_SPEED_STANDARD    0x00000002
 #define DW_IC_CON_SPEED_FAST        0x00000004
 #define DW_IC_CON_RESTART_EN        0x00000020
 #define DW_IC_CON_SLAVE_DISABLE     0x00000040
@@ -151,6 +169,7 @@ typedef struct _ELAN1200_DEVICE
 
     /* I2C slave in use (probed at start) */
     USHORT              SlaveAddress;
+    UCHAR               RegisterFrame;      /* ELAN_FRAME_xxx */
 
     /* interrupt */
     PKINTERRUPT         Interrupt;
