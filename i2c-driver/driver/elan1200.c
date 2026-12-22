@@ -1509,6 +1509,31 @@ ElanReadSensitivity(VOID)
     return value;
 }
 
+/* Natural scrolling: the content follows the fingers, so a finger moving up
+ * pushes the page up, which is a wheel notch downwards. Windows calls that
+ * inverted, everybody else calls it natural; it is 1 by default here.
+ */
+static ULONG
+ElanReadNaturalScroll(VOID)
+{
+    ULONG value = 1;
+    RTL_QUERY_REGISTRY_TABLE table[2];
+
+    RtlZeroMemory(table, sizeof(table));
+    table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    table[0].Name = L"NaturalScroll";
+    table[0].EntryContext = &value;
+    table[0].DefaultType = REG_DWORD;
+    table[0].DefaultData = &value;
+    table[0].DefaultLength = sizeof(ULONG);
+
+    RtlQueryRegistryValues(RTL_REGISTRY_SERVICES, L"elan1200\\Parameters",
+                           table, NULL, NULL);
+    value = (value != 0);
+    DbgPrint("ELAN1200: natural scrolling %s\n", value ? "on" : "off");
+    return value;
+}
+
 VOID
 ElanInjectMouseEx(
     _Inout_ PELAN1200_DEVICE Device,
@@ -1564,10 +1589,35 @@ ElanInjectMouse(
  * every frame captured so far, which is exactly what a byte that is waiting
  * for a physical click looks like.
  */
+/* The right physical button showed 0x03 three times in the v37 session and
+ * never once in the v38 session, so it reports only under some conditions.
+ * Every change, and every frame that arrives with a button held, is dumped
+ * until we know what those conditions are.
+ */
+static VOID
+ElanDumpFrame(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ const UCHAR *Frame
+    )
+{
+    if (Device->ButtonFrameDumps >= 60)
+    {
+        return;
+    }
+    Device->ButtonFrameDumps++;
+
+    DbgPrint("ELAN1200: button frame %02x %02x %02x %02x %02x %02x %02x %02x"
+             " %02x %02x %02x %02x %02x %02x %02x %02x\n",
+             Frame[0], Frame[1], Frame[2], Frame[3], Frame[4], Frame[5],
+             Frame[6], Frame[7], Frame[8], Frame[9], Frame[10], Frame[11],
+             Frame[12], Frame[13], Frame[14], Frame[15]);
+}
+
 static VOID
 ElanHandleButtons(
     _Inout_ PELAN1200_DEVICE Device,
-    _In_ UCHAR Buttons
+    _In_ UCHAR Buttons,
+    _In_ const UCHAR *Frame
     )
 {
     BOOLEAN pressed = (BOOLEAN)((Buttons & 0x01) != 0);
@@ -1575,18 +1625,24 @@ ElanHandleButtons(
     BOOLEAN wasPressed = (BOOLEAN)((Device->HeldButtons & 0x01) != 0);
     BOOLEAN wasRight = (BOOLEAN)((Device->HeldButtons & 0x02) != 0);
 
+    if (Buttons != Device->HeldButtons)
+    {
+        DbgPrint("ELAN1200: physical buttons 0x%02x -> 0x%02x (tip %s)\n",
+                 Device->HeldButtons, Buttons,
+                 (Frame[3] & 0x02) ? "down" : "up");
+        ElanDumpFrame(Device, Frame);
+    }
+    else if (Buttons != 0 && (Device->ReportCount % 40) == 0)
+    {
+        ElanDumpFrame(Device, Frame);      /* held: what is the pad saying? */
+    }
+
     if (Buttons == Device->HeldButtons)
     {
         return;
     }
 
-    DbgPrint("ELAN1200: physical buttons 0x%02x -> 0x%02x\n",
-             Device->HeldButtons, Buttons);
-
-    /* v37 read this byte as one bit per button and got the right click wrong.
-     * The log settled it: a right click shows 0x03, not 0x02. Bit 0 says
-     * "a button is down" and bit 1 says "the one on the right".
-     */
+    /* Bit 0 says a button is down, bit 1 says it is the one on the right. */
     if (pressed && !wasPressed)
     {
         ElanQueueAction(Device, 0, 0,
@@ -1599,7 +1655,6 @@ ElanHandleButtons(
     }
     else if (pressed && wasPressed && right != wasRight)
     {
-        /* dragged from one side of the pad to the other while held */
         if (wasRight)
         {
             ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP, 0);
@@ -1691,13 +1746,15 @@ ElanHandleTouch(
 
             while (Device->ScrollAccum >= ELAN_SCROLL_NOTCH)
             {
-                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL, 120);
+                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL,
+                                Device->NaturalScroll ? -120 : 120);
                 Device->ScrollAccum -= ELAN_SCROLL_NOTCH;
                 InterlockedIncrement(&Device->WheelNotches);
             }
             while (Device->ScrollAccum <= -ELAN_SCROLL_NOTCH)
             {
-                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL, -120);
+                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL,
+                                Device->NaturalScroll ? 120 : -120);
                 Device->ScrollAccum += ELAN_SCROLL_NOTCH;
                 InterlockedIncrement(&Device->WheelNotches);
             }
@@ -1711,6 +1768,8 @@ ElanHandleTouch(
 
     if (!tip)
     {
+        BOOLEAN wasDragging = Device->Dragging;
+
         if (Device->TwoFinger && !Device->ContactsTip[0] && !Device->ContactsTip[1])
         {
             ULONG duration = now - Device->TwoFingerStartMs;
@@ -1731,10 +1790,34 @@ ElanHandleTouch(
 
             if ((now - Device->TouchDownMs) < 250 && Device->TouchMoved < 40)
             {
-                ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
-                ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
-                InterlockedIncrement(&Device->Clicks);
+                if (Device->LastTapMs != 0 && (now - Device->LastTapMs) < 400)
+                {
+                    /* Second quick tap: leave the button held, and whatever
+                     * the next finger movement passes over gets dragged until
+                     * that finger lifts. That is tap and drag.
+                     */
+                    Device->Dragging = TRUE;
+                    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+                }
+                else
+                {
+                    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+                    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+                    InterlockedIncrement(&Device->Clicks);
+                }
+
+                Device->LastTapMs = now;
             }
+        }
+
+        /* Only a finger that was already dragging drops the button when it
+         * lifts. The finger that started the drag has not touched the pad yet
+         * at the moment the drag begins.
+         */
+        if (wasDragging)
+        {
+            Device->Dragging = FALSE;
+            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
         }
         return;
     }
@@ -1850,7 +1933,7 @@ ElanReadInputReport(
         {
             InterlockedIncrement(&Device->MouseReports);
         }
-        ElanHandleButtons(Device, buffer[11]);
+        ElanHandleButtons(Device, buffer[11], buffer);
         ElanHandleTouch(Device, buffer[3], x, y);
     }
 
@@ -2095,6 +2178,7 @@ ElanBringUp(
     }
 
     Device->Sensitivity = ElanReadSensitivity();
+    Device->NaturalScroll = ElanReadNaturalScroll();
 
     DbgPrint("ELAN1200: --- M4: connect to the mouse class before anything else ---\n");
     ElanConnectMouseClass(Device);
@@ -2149,6 +2233,28 @@ ElanBringUp(
          */
         alreadyTouchpad = (BOOLEAN)(Device->TouchReports != 0);
         healthy = (BOOLEAN)(Device->MouseReports != 0 || Device->TouchReports != 0);
+
+        /* One attempt to talk the pad back to life with power management
+         * alone, before the power cycle ritual.
+         */
+        if (!healthy)
+        {
+            DbgPrint("ELAN1200: --- v39: gate failed, trying a soft reset ---\n");
+            Device->TouchReports = 0;
+            Device->MouseReports = 0;
+            ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
+                            HIDI2C_POWER_SLEEP);
+            ElanDelayMs(250);
+            ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, HIDI2C_TYPE_NONE,
+                            HIDI2C_POWER_ON);
+            ElanDelayMs(200);
+            ElanProbeBurst(Device, 40, 20, "gate after soft reset");
+            alreadyTouchpad = (BOOLEAN)(Device->TouchReports != 0);
+            healthy = (BOOLEAN)(Device->MouseReports != 0 ||
+                                Device->TouchReports != 0);
+            DbgPrint("ELAN1200: --- v39: after soft reset, %s ---\n",
+                     healthy ? "the pad answers again" : "still silent");
+        }
 
         if (!healthy)
         {
@@ -2285,7 +2391,13 @@ ElanStopDevice(
 
     if (Device->PollingMode)
     {
+        /* Cancelling the timer does not wait for a DPC that is already
+         * running or queued. Without this the poll DPC can read the pad after
+         * the controller has been unmapped, and that is very likely why
+         * reloading the driver used to leave the pad needing a power cycle.
+         */
         KeCancelTimer(&Device->PollTimer);
+        KeFlushQueuedDpcs();
         Device->PollingMode = FALSE;
     }
 

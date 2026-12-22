@@ -259,7 +259,15 @@ typedef struct _ELAN1200_DEVICE
     LONG                ActionData[8];
     ULONG               ActionCount;
     ULONG               Sensitivity;
+    ULONG               NaturalScroll;
     UCHAR               HeldButtons;
+
+    /* tap and drag: the second quick tap leaves the button held until the
+     * finger lifts again
+     */
+    ULONG               LastTapMs;
+    BOOLEAN             Dragging;
+    ULONG               ButtonFrameDumps;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */
