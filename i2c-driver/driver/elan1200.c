@@ -1601,6 +1601,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
+#define ELAN_VERSION        "v44"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -1773,6 +1774,14 @@ ElanRefreshSettings(
                      Device->TapHoldMs, value);
         }
         Device->TapHoldMs = value;
+    }
+
+    if (Announce && Device->ConfigReads == 0)
+    {
+        DbgPrint("ELAN1200: settings in force: sensitivity %lu, natural %lu,"
+                 " right zone %lu, tap hold %lu ms, typing %lu ms, inertia %lu\n",
+                 Device->Sensitivity, Device->NaturalScroll, Device->RightZone,
+                 Device->TapHoldMs, Device->TypingGuardMs, Device->InertiaOn);
     }
 
     InterlockedIncrement(&Device->ConfigReads);
@@ -2522,8 +2531,29 @@ ElanHandleTouch(
             DbgPrint("ELAN1200: grab after %lu ms, moved %ld units\n",
                      now - Device->CandidateMs,
                      (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy));
+
+            /* Move the pointer BEFORE pressing.
+             *
+             * Windows only calls the second press a double click if it lands
+             * within a few pixels of the first one. By the time a second tap
+             * has meant "grab" the finger has moved, so the pointer is
+             * already outside that box and Explorer sees a press, not a
+             * double click: the window is grabbed instead of maximised, and
+             * a maximised window is what ended up snapped to an edge.
+             *
+             * When the grab comes from holding still there is no movement to
+             * send, so a few pixels of nudge do the same job.
+             */
+            if (dx == 0 && dy == 0)
+            {
+                dx = 6;
+            }
+            ElanMovePointer(Device, dx, dy);
+
             Device->RemX = 0;
             Device->RemY = 0;
+            Device->CandidateX = X;
+            Device->CandidateY = Y;
             Device->DragCandidate = FALSE;
             Device->Dragging = TRUE;
             Device->DragFingerSeen = TRUE;
@@ -2902,11 +2932,18 @@ ElanBringUp(
     }
 
     Device->NaturalScroll = 1;
-    Device->Sensitivity = 50;
+    Device->Sensitivity = 40;      /* 50 felt fast on this pad */
     Device->RightZone = 60;         /* right 40 percent is a right click */
     Device->TapHoldMs = 150;        /* the click is held back this long */
     Device->TypingGuardMs = 200;    /* pad asleep right after a keypress */
     Device->InertiaOn = 1;
+
+    DbgPrint("ELAN1200: ***** ELAN1200 %s, built %s %s *****\n",
+             ELAN_VERSION, __DATE__, __TIME__);
+    DbgPrint("ELAN1200: defaults sensitivity %lu, natural %lu, right zone %lu,"
+             " tap hold %lu ms, typing %lu ms, inertia %lu\n",
+             Device->Sensitivity, Device->NaturalScroll, Device->RightZone,
+             Device->TapHoldMs, Device->TypingGuardMs, Device->InertiaOn);
     ElanRefreshSettings(Device, FALSE);
 
     ElanStartConfigThread(Device);
