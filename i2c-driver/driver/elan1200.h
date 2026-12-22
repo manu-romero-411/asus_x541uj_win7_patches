@@ -243,6 +243,7 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             ContactsSeen[2];
     ULONG               ContactsMs[2];
     BOOLEAN             TwoFinger;
+    BOOLEAN             TwoFingerWheeled;  /* this gesture scrolled: not a click */
     ULONG               TwoFingerStartMs;
     LONG                TwoFingerMoved;
     LONG                ScrollAccum;
@@ -268,6 +269,17 @@ typedef struct _ELAN1200_DEVICE
     ULONG               LastTapMs;
     BOOLEAN             Dragging;
     BOOLEAN             DragFingerSeen;
+    BOOLEAN             PendingTap;         /* click held back, see TapHoldMs */
+    ULONG               PendingTapMs;
+    BOOLEAN             DragCandidate;      /* second tap, decision pending */
+    ULONG               CandidateMs;
+    LONG                CandidateX;
+    LONG                CandidateY;
+    BOOLEAN             TapOnlyOne;         /* no second finger during the tap */
+    ULONG               LastWheelMs;
+    UCHAR               HeldKind;           /* 0 left, 1 right */
+    ULONG               RightZone;          /* percent; 100 disables */
+    ULONG               TapHoldMs;          /* 0 sends the click at once */
     ULONG               ButtonFrameDumps;
 
     /* settings are re-read every couple of seconds from a passive worker, so
