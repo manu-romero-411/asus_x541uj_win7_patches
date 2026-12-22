@@ -114,6 +114,24 @@ ElanStopConfigThread(
     );
 
 static VOID
+ElanSweepSystem(
+    _Inout_ PVOID *BestDevice,
+    _Inout_ PVOID *BestService,
+    _Inout_ PVOID *AltDevice,
+    _Inout_ PVOID *AltService
+    );
+
+static VOID
+ElanInstallKeyboardHook(
+    VOID
+    );
+
+static VOID
+ElanRemoveKeyboardHook(
+    VOID
+    );
+
+static VOID
 ElanDelayMs(
     _In_ ULONG Milliseconds
     );
@@ -423,6 +441,8 @@ ElanLegacyStop(
     }
 
     g_LegacyDevice->Started = FALSE;
+
+    ElanRemoveKeyboardHook();
 
     /* Everything that runs on its own has to be gone before the structure is
      * freed: the settings thread first, then the poll DPC. v40 freed the
@@ -830,13 +850,15 @@ ElanValidateService(
     _In_ PVOID DeviceCandidate,
     _In_ PVOID ServiceCandidate,
     _Out_ PUNICODE_STRING DriverName,
-    _Out_ PBOOLEAN IsMouseClass
+    _Out_ PBOOLEAN IsMouseClass,
+    _Out_ PBOOLEAN IsKeyboardClass
     )
 {
     PDEVICE_OBJECT device = (PDEVICE_OBJECT)DeviceCandidate;
     PDRIVER_OBJECT driver;
 
     *IsMouseClass = FALSE;
+    *IsKeyboardClass = FALSE;
 
     if (!ElanProbeRange(DeviceCandidate, sizeof(DEVICE_OBJECT)))
     {
@@ -885,6 +907,10 @@ ElanValidateService(
                               driver->DriverName.Length >= 30 &&
                               RtlCompareMemory(driver->DriverName.Buffer + 8,
                                                L"MouClass", 16) == 16);
+    *IsKeyboardClass = (BOOLEAN)(driver->DriverName.Buffer != NULL &&
+                                 driver->DriverName.Length >= 30 &&
+                                 RtlCompareMemory(driver->DriverName.Buffer + 8,
+                                                  L"KbdClass", 16) == 16);
 
     return TRUE;
 }
@@ -892,6 +918,17 @@ ElanValidateService(
 /* Extensions already swept, so one extension is never swept twice. */
 static PVOID g_SweptExtension[192];
 static ULONG g_SweptCount;
+
+/* Keyboard activity. The pad is meant to go quiet while somebody types, and
+ * the only place a keypress can be seen from here is the keyboard class
+ * service: the same (device, service) pair as the mouse, only for KbdClass.
+ * We put our own function in that slot, note the time, and pass the call
+ * straight on. The pointer is put back when the driver stops, so nothing
+ * survives a reboot.
+ */
+static volatile LONG g_LastKeyTick;
+static PVOID         g_KbdSlot;
+static PVOID         g_KbdOriginal;
 
 static BOOLEAN
 ElanFirstSweep(
@@ -945,6 +982,10 @@ ElanSweepExtension(
         PVOID second;
         UNICODE_STRING driverName;
         BOOLEAN isMouseClass;
+        BOOLEAN isKeyboardClass;
+        PVOID device = NULL;
+        PVOID service = NULL;
+        PVOID slot = NULL;
 
         if (!MmIsAddressValid(here) ||
             !MmIsAddressValid(here + 2 * sizeof(PVOID) - 1))
@@ -955,27 +996,49 @@ ElanSweepExtension(
         first = *(PVOID *)here;
         second = *(PVOID *)(here + sizeof(PVOID));
 
-        if (ElanValidateService(first, second, &driverName, &isMouseClass) ||
-            ElanValidateService(second, first, &driverName, &isMouseClass))
+        if (ElanValidateService(first, second, &driverName, &isMouseClass,
+                                &isKeyboardClass))
+        {
+            device = first;
+            service = second;
+            slot = here + sizeof(PVOID);
+        }
+        else if (ElanValidateService(second, first, &driverName, &isMouseClass,
+                                     &isKeyboardClass))
+        {
+            device = second;
+            service = first;
+            slot = here;
+        }
+
+        if (device != NULL)
         {
             validated++;
 
+            if (isKeyboardClass && g_KbdSlot == NULL)
+            {
+                g_KbdSlot = slot;
+                g_KbdOriginal = service;
+                DbgPrint("ELAN1200: KbdClass connect data in %s +0x%lx:"
+                         " device %p, service %p\n", Who, offset, device, service);
+            }
+
             if (isMouseClass && *BestDevice == NULL)
             {
-                *BestDevice = first;
-                *BestService = second;
+                *BestDevice = device;
+                *BestService = service;
                 DbgPrint("ELAN1200: MouClass connect data in %s +0x%lx:"
                          " device %p, service %p\n",
-                         Who, offset, first, second);
+                         Who, offset, device, service);
             }
-            else if (!isMouseClass && *AltDevice == NULL &&
+            else if (!isMouseClass && !isKeyboardClass && *AltDevice == NULL &&
                      ElanLooksInputDriver(&driverName))
             {
-                *AltDevice = first;
-                *AltService = second;
+                *AltDevice = device;
+                *AltService = service;
                 DbgPrint("ELAN1200: %wZ connect data in %s +0x%lx:"
                          " device %p, service %p\n",
-                         &driverName, Who, offset, first, second);
+                         &driverName, Who, offset, device, service);
             }
         }
     }
@@ -1075,6 +1138,102 @@ static const ELAN_MOUSECLASS_BUILD g_MouseClassBuilds[] = {
     { 0x4A5BC116, 0xF000, 0x2858 },
     { 0, 0, 0 }
 };
+
+/* Every keypress ends up here, because this pointer is where KbdClass says
+ * where its service lives. The time is noted and the call goes on untouched:
+ * nothing is filtered, nothing is delayed.
+ */
+static VOID
+ElanKeyboardService(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PVOID InputDataStart,
+    _In_ PVOID InputDataEnd,
+    _In_ PULONG InputDataConsumed
+    )
+{
+    typedef VOID (*ELAN_KBD_SERVICE)(PDEVICE_OBJECT, PVOID, PVOID, PULONG);
+    ELAN_KBD_SERVICE original = (ELAN_KBD_SERVICE)g_KbdOriginal;
+
+    InterlockedExchange(&g_LastKeyTick,
+                        (LONG)(KeQueryInterruptTime() / 10000));
+
+    if (original != NULL)
+    {
+        original(DeviceObject, InputDataStart, InputDataEnd, InputDataConsumed);
+    }
+}
+
+static VOID
+ElanInstallKeyboardHook(
+    VOID
+    )
+{
+    if (g_KbdSlot == NULL || g_KbdOriginal == NULL)
+    {
+        DbgPrint("ELAN1200: no KbdClass service found, the typing guard is off\n");
+        return;
+    }
+
+    if (*(PVOID *)g_KbdSlot != g_KbdOriginal)
+    {
+        DbgPrint("ELAN1200: the keyboard slot holds something else, left alone\n");
+        return;
+    }
+
+    *((PVOID *)g_KbdSlot) = (PVOID)ElanKeyboardService;
+    DbgPrint("ELAN1200: watching the keyboard, service %p -> %p\n",
+             g_KbdOriginal, ElanKeyboardService);
+}
+
+static VOID
+ElanRemoveKeyboardHook(
+    VOID
+    )
+{
+    if (g_KbdSlot == NULL)
+    {
+        return;
+    }
+
+    /* Put the original back only if ours is still there: if anything else
+     * changed the slot, it is not ours to undo.
+     */
+    if (*(PVOID *)g_KbdSlot == (PVOID)ElanKeyboardService)
+    {
+        *((PVOID *)g_KbdSlot) = g_KbdOriginal;
+        DbgPrint("ELAN1200: keyboard service put back\n");
+    }
+    else
+    {
+        DbgPrint("ELAN1200: keyboard slot changed by someone else, not touching\n");
+    }
+
+    g_KbdSlot = NULL;
+}
+
+/* The mouse class service is found by its RVA in this build, so the sweep
+ * that walks every driver never runs on this machine. The keyboard still has
+ * to be found the hard way, once, and only if there is no slot yet.
+ */
+static VOID
+ElanFindKeyboardClass(
+    VOID
+    )
+{
+    PVOID bestDevice = NULL;
+    PVOID bestService = NULL;
+    PVOID altDevice = NULL;
+    PVOID altService = NULL;
+
+    if (g_KbdSlot != NULL)
+    {
+        return;
+    }
+
+    DbgPrint("ELAN1200: --- looking for the keyboard service ---\n");
+    ElanSweepSystem(&bestDevice, &bestService, &altDevice, &altService);
+    ElanInstallKeyboardHook();
+}
 
 static VOID
 ElanReportMouseClassImage(
@@ -1577,6 +1736,34 @@ ElanRefreshSettings(
         Device->RightZone = value;
     }
 
+    value = Device->TypingGuardMs;
+    if (ElanReadDword(L"TypingGuardMs", &value) && value <= 2000)
+    {
+        if (value != Device->TypingGuardMs && Announce)
+        {
+            DbgPrint("ELAN1200: typing guard %lu -> %lu ms\n",
+                     Device->TypingGuardMs, value);
+        }
+        Device->TypingGuardMs = value;
+    }
+
+    value = Device->InertiaOn;
+    if (ElanReadDword(L"Inertia", &value))
+    {
+        ULONG on = (value != 0);
+
+        if (on != Device->InertiaOn && Announce)
+        {
+            DbgPrint("ELAN1200: scroll inertia %s -> %s\n",
+                     Device->InertiaOn ? "on" : "off", on ? "on" : "off");
+        }
+        Device->InertiaOn = on;
+        if (!on)
+        {
+            Device->InertiaNotches = 0;
+        }
+    }
+
     value = Device->TapHoldMs;
     if (ElanReadDword(L"TapHoldMs", &value) && value <= 400)
     {
@@ -1770,7 +1957,32 @@ ElanDumpFrame(
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
 #define ELAN_DRAG_START_MOVE    25      /* a second tap has to move this much */
 #define ELAN_DRAG_START_MS      150     /* or stay still this long, to become a grab */
-#define ELAN_DOUBLE_TAP_MS      400
+#define ELAN_DOUBLE_TAP_MS      600
+
+/* TRUE while somebody is typing: the pad is ignored for a moment after the
+ * last key, so a thumb brushing the surface between two words does nothing.
+ */
+static BOOLEAN
+ElanTypingRecently(
+    _In_ PELAN1200_DEVICE Device,
+    _In_ ULONG Now
+    )
+{
+    LONG last;
+
+    if (Device->TypingGuardMs == 0)
+    {
+        return FALSE;
+    }
+
+    last = InterlockedCompareExchange(&g_LastKeyTick, 0, 0);
+    if (last == 0)
+    {
+        return FALSE;
+    }
+
+    return (ULONG)(Now - (ULONG)last) < Device->TypingGuardMs;
+}
 
 static BOOLEAN
 ElanContactLive(
@@ -1839,6 +2051,9 @@ ElanHandleButtons(
         }
 
         Device->HeldKind = kind;
+        Device->InertiaNotches = 0;
+        Device->RemX = 0;
+        Device->RemY = 0;
         Device->LastTapMs = 0;
         Device->PendingTap = FALSE;
         Device->DragCandidate = FALSE;
@@ -1934,7 +2149,17 @@ ElanServicePendingTap(
     ElanQueueClick(Device);
 }
 
-/* Applies the gain and the per report clamp, then moves the pointer. */
+/* Applies the gain and the per report clamp, then moves the pointer.
+ *
+ * Two things made the cursor feel nervous even at half gain. One: the pad
+ * quantises, so at half gain every other step of one unit vanished and the
+ * rest arrived in jerks - the leftover is kept in a remainder now, so the
+ * motion is proportional. Two: while the finger rests the pad still reports
+ * a unit or two of noise, a hundred times a second, and that is a cursor
+ * trembling under the finger. Steps of one or two units are held in the
+ * remainder instead of being sent, so slow real movement still arrives but
+ * the tremor does not.
+ */
 static VOID
 ElanMovePointer(
     _Inout_ PELAN1200_DEVICE Device,
@@ -1942,15 +2167,56 @@ ElanMovePointer(
     LONG DeltaY
     )
 {
-    DeltaX = (DeltaX * (LONG)Device->Sensitivity) / 100;
-    DeltaY = (DeltaY * (LONG)Device->Sensitivity) / 100;
+    LONG outX;
+    LONG outY;
 
-    if (DeltaX > 48)  DeltaX = 48;
-    if (DeltaX < -48) DeltaX = -48;
-    if (DeltaY > 48)  DeltaY = 48;
-    if (DeltaY < -48) DeltaY = -48;
+    if (DeltaX > 2 || DeltaX < -2 || DeltaY > 2 || DeltaY < -2)
+    {
+        Device->RemX += DeltaX * (LONG)Device->Sensitivity;
+        Device->RemY += DeltaY * (LONG)Device->Sensitivity;
+    }
 
-    ElanInjectMouse(Device, DeltaX, DeltaY, 0);
+    outX = Device->RemX / 100;
+    outY = Device->RemY / 100;
+    Device->RemX -= outX * 100;
+    Device->RemY -= outY * 100;
+
+    if (outX == 0 && outY == 0)
+    {
+        return;
+    }
+
+    if (outX > 48)  outX = 48;
+    if (outX < -48) outX = -48;
+    if (outY > 48)  outY = 48;
+    if (outY < -48) outY = -48;
+
+    ElanInjectMouse(Device, outX, outY, 0);
+}
+
+/* A flick of two fingers keeps the page moving for a moment, one notch at a
+ * time, each one a little later than the last until it stops.
+ */
+static VOID
+ElanServiceInertia(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    if (Device->InertiaNotches == 0)
+    {
+        return;
+    }
+
+    if (++Device->InertiaCount < Device->InertiaGap)
+    {
+        return;
+    }
+
+    Device->InertiaCount = 0;
+    ElanQueueAction(Device, 0, 0, MOUSE_WHEEL, Device->InertiaSign * 120);
+    InterlockedIncrement(&Device->WheelNotches);
+    Device->InertiaNotches--;
+    Device->InertiaGap++;
 }
 
 /* Turns the touch reports into pointer movement, scrolling and clicks.
@@ -1990,6 +2256,16 @@ ElanHandleTouch(
     }
 
     now = (ULONG)(KeQueryInterruptTime() / 10000);   /* milliseconds */
+
+    /* Typing wins. The contact times are left alone on purpose, so a finger
+     * that was on the pad before the keypress goes stale and whatever it was
+     * doing ends by itself instead of hanging.
+     */
+    if (ElanTypingRecently(Device, now))
+    {
+        return;
+    }
+
     buttonsHeld = (BOOLEAN)(Device->HeldButtons != 0);
 
     prevX = Device->ContactsX[contact];
@@ -2048,6 +2324,7 @@ ElanHandleTouch(
         {
             Device->Dragging = FALSE;
             Device->DragFingerSeen = FALSE;
+            DbgPrint("ELAN1200: grab released\n");
             ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
         }
         return;
@@ -2057,6 +2334,12 @@ ElanHandleTouch(
 
     if (both)
     {
+        if (Device->DragCandidate || Device->PendingTap)
+        {
+            DbgPrint("ELAN1200: two fingers now, candidate %s, tap held %s\n",
+                     Device->DragCandidate ? "dropped" : "none",
+                     Device->PendingTap ? "dropped" : "none");
+        }
         Device->FingerDown = FALSE;
         Device->TapOnlyOne = FALSE;
         Device->DragCandidate = FALSE;
@@ -2068,6 +2351,8 @@ ElanHandleTouch(
             Device->TwoFingerStartMs = now;
             Device->TwoFingerMoved = 0;
             Device->TwoFingerWheeled = FALSE;
+            Device->GestureNotches = 0;
+            Device->InertiaNotches = 0;
             Device->ScrollAccum = 0;
             Device->LastAverageX = (Device->ContactsX[0] + Device->ContactsX[1]) / 2;
             Device->LastAverageY = (Device->ContactsY[0] + Device->ContactsY[1]) / 2;
@@ -2094,6 +2379,8 @@ ElanHandleTouch(
                 Device->ScrollAccum -= ELAN_SCROLL_NOTCH;
                 InterlockedIncrement(&Device->WheelNotches);
                 Device->TwoFingerWheeled = TRUE;
+                Device->GestureNotches++;
+                Device->ScrollSign = Device->NaturalScroll ? -1 : 1;
                 Device->LastWheelMs = now;
             }
             while (Device->ScrollAccum <= -ELAN_SCROLL_NOTCH)
@@ -2103,6 +2390,8 @@ ElanHandleTouch(
                 Device->ScrollAccum += ELAN_SCROLL_NOTCH;
                 InterlockedIncrement(&Device->WheelNotches);
                 Device->TwoFingerWheeled = TRUE;
+                Device->GestureNotches++;
+                Device->ScrollSign = Device->NaturalScroll ? 1 : -1;
                 Device->LastWheelMs = now;
             }
         }
@@ -2122,6 +2411,32 @@ ElanHandleTouch(
 
             Device->TwoFinger = FALSE;
 
+            /* A flick keeps going for a moment. How far depends on how fast
+             * the two fingers were moving, so a slow drag stops dead and a
+             * quick flick coasts a few notches.
+             */
+            if (Device->InertiaOn && Device->TwoFingerWheeled)
+            {
+                ULONG rate = (duration > 0)
+                             ? (Device->GestureNotches * 1000) / duration
+                             : 0;
+                ULONG coast = rate / 6;
+
+                if (coast > 10)
+                {
+                    coast = 10;
+                }
+                if (coast >= 2)
+                {
+                    Device->InertiaNotches = coast;
+                    Device->InertiaGap = 2;
+                    Device->InertiaCount = 0;
+                    Device->InertiaSign = Device->ScrollSign;
+                    DbgPrint("ELAN1200: coasting %lu notch(es), %lu per second\n",
+                             coast, rate);
+                }
+            }
+
             /* A short scroll that ends quickly used to leave a right click
              * behind. If the gesture moved the wheel at all, it was a scroll
              * and nothing else.
@@ -2140,6 +2455,8 @@ ElanHandleTouch(
             /* The second tap lifted without moving: that is a double click,
              * and the click held back from the first tap goes out first.
              */
+            DbgPrint("ELAN1200: second tap lifted after %lu ms -> double click\n",
+                     now - Device->CandidateMs);
             Device->DragCandidate = FALSE;
             Device->LastTapMs = now;
 
@@ -2167,6 +2484,11 @@ ElanHandleTouch(
                             !liveOther &&
                             (Device->LastWheelMs == 0 ||
                              (now - Device->LastWheelMs) > ELAN_TAP_SETTLE_MS));
+
+            DbgPrint("ELAN1200: touch %lu ms, moved %ld, one finger %s -> %s\n",
+                     duration, Device->TouchMoved,
+                     Device->TapOnlyOne ? "yes" : "no",
+                     tap ? "tap" : "not a tap");
 
             if (tap)
             {
@@ -2197,6 +2519,11 @@ ElanHandleTouch(
         if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= ELAN_DRAG_START_MOVE ||
             (now - Device->CandidateMs) >= ELAN_DRAG_START_MS)
         {
+            DbgPrint("ELAN1200: grab after %lu ms, moved %ld units\n",
+                     now - Device->CandidateMs,
+                     (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy));
+            Device->RemX = 0;
+            Device->RemY = 0;
             Device->DragCandidate = FALSE;
             Device->Dragging = TRUE;
             Device->DragFingerSeen = TRUE;
@@ -2222,8 +2549,14 @@ ElanHandleTouch(
             Device->CandidateMs = now;
             Device->CandidateX = X;
             Device->CandidateY = Y;
+            DbgPrint("ELAN1200: second tap after %lu ms, waiting\n",
+                     now - Device->LastTapMs);
             return;
         }
+
+        Device->InertiaNotches = 0;     /* a finger on the pad stops the coast */
+        Device->RemX = 0;
+        Device->RemY = 0;
 
         Device->FingerDown = TRUE;
         Device->TouchDownMs = now;
@@ -2375,6 +2708,7 @@ ElanPollDpc(
          * when the pad is silent
          */
         ElanServicePendingTap(device, (ULONG)(KeQueryInterruptTime() / 10000));
+        ElanServiceInertia(device);
         ElanReadInputReport(device);
         ElanFlushOneAction(device);
         KeSetTimer(&device->PollTimer,
@@ -2571,12 +2905,15 @@ ElanBringUp(
     Device->Sensitivity = 50;
     Device->RightZone = 60;         /* right 40 percent is a right click */
     Device->TapHoldMs = 150;        /* the click is held back this long */
+    Device->TypingGuardMs = 200;    /* pad asleep right after a keypress */
+    Device->InertiaOn = 1;
     ElanRefreshSettings(Device, FALSE);
 
     ElanStartConfigThread(Device);
 
     DbgPrint("ELAN1200: --- M4: connect to the mouse class before anything else ---\n");
     ElanConnectMouseClass(Device);
+    ElanFindKeyboardClass();
 
     /* --- v27: refuse to measure a pad that is already wedged ---
      * v26 measured nothing, and the log says why in its very first line:
@@ -2782,6 +3119,7 @@ ElanStopDevice(
 {
     Device->Started = FALSE;
 
+    ElanRemoveKeyboardHook();
     ElanStopConfigThread(Device);
 
     if (Device->PollingMode)

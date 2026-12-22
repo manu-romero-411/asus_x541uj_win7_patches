@@ -280,6 +280,16 @@ typedef struct _ELAN1200_DEVICE
     UCHAR               HeldKind;           /* 0 left, 1 right */
     ULONG               RightZone;          /* percent; 100 disables */
     ULONG               TapHoldMs;          /* 0 sends the click at once */
+    ULONG               TypingGuardMs;      /* pad asleep after a keypress */
+    ULONG               InertiaOn;
+    LONG                ScrollSign;         /* direction of the last notch */
+    ULONG               GestureNotches;
+    ULONG               InertiaNotches;
+    ULONG               InertiaGap;
+    ULONG               InertiaCount;
+    LONG                InertiaSign;
+    LONG                RemX;               /* sub pixel remainder, see the gain */
+    LONG                RemY;
     ULONG               ButtonFrameDumps;
 
     /* settings are re-read every couple of seconds from a passive worker, so
