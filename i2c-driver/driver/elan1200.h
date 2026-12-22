@@ -206,6 +206,7 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             IrqConnected;
     volatile LONG       IrqCount;
     volatile LONG       ReportCount;
+    volatile LONG       ReadErrors;
     volatile LONG       AbortCount;
     KDPC                ReportDpc;
     ULONG               LastReportId;

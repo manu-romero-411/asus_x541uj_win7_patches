@@ -511,13 +511,20 @@ ElanReadInputReport(
     status = ElanReadRegister(Device, ELAN_INPUT_REG, buffer, sizeof(buffer));
     if (!NT_SUCCESS(status))
     {
+        /* Silent failures hid a whole session of nothing at all in v13. */
+        InterlockedIncrement(&Device->ReadErrors);
+        if (Device->ReadErrors <= 5 || (Device->ReadErrors % 1000) == 0)
+        {
+            DbgPrint("ELAN1200: input read failed 0x%08lx (%ld so far)\n",
+                     status, Device->ReadErrors);
+        }
         return;
     }
 
     length = (USHORT)(buffer[0] | (buffer[1] << 8));
     if (length < 3 || length > sizeof(buffer))
     {
-        if (Device->ReportCount < 5)
+        if (Device->ReportCount < 20 || (Device->ReportCount % 200) == 0)
         {
             DbgPrint("ELAN1200: odd input frame len=%u raw %02x %02x %02x %02x %02x %02x %02x %02x\n",
                      length, buffer[0], buffer[1], buffer[2], buffer[3],
@@ -765,24 +772,15 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v13: choose the report the pad sends ---
-     * From its own report descriptor:
-     *   feature 0x02, one byte: Contact Count Maximum in the low nibble,
-     *                           pad type in the high nibble;
-     *   feature 0x03, two bytes: Input Mode, twice. 0 is mouse, 2 is a
-     *                           touchscreen, 3 is a touchpad;
-     *   input 0x01, eight bytes: buttons and relative X/Y, logical -127..127;
-     *   input 0x04, thirteen bytes: absolute X 0..3200, Y 0..2198.
-     * The pad is currently sending 0x01, so it is in mouse mode. This walks
-     * through the values a touchpad driver would set, and reads the input
-     * register after each one, so the log shows which value switches the pad
-     * to report 0x04.
+    /* --- v14: the input mode value Linux actually sends ---
+     * Some ELAN panels, this one included, declare Input Mode twice in feature
+     * report 0x03 and silently ignore the second field. Setting both bytes to
+     * the mode is what left the pad mute: the second one it does not use and
+     * the first one it never saw. Linux skips the second field entirely, so
+     * the report is 03 00, not 03 03.
      */
     {
-        UCHAR contacts[1];
         UCHAR mode[2];
-
-        contacts[0] = 0x15;         /* pad type 1 (touch pad), max 5 contacts */
 
         DbgPrint("ELAN1200: --- step 1: SET_POWER on ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
@@ -807,51 +805,63 @@ ElanBringUp(
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
 
-        DbgPrint("ELAN1200: --- step A: feature 0x02 = 15 (5 contacts, pad type 1) ---\n");
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x02, contacts, 1);
-        DbgPrint("ELAN1200: SET_REPORT(0x02) written -> 0x%08lx\n", status);
-        ElanDelayMs(50);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-
-        DbgPrint("ELAN1200: --- step B: input mode 3 3 (touchpad) ---\n");
+        DbgPrint("ELAN1200: --- step E: input mode 03 00 (touchpad) ---\n");
         mode[0] = 0x03;
-        mode[1] = 0x03;
+        mode[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
-        DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 03) written -> 0x%08lx\n", status);
-        ElanDelayMs(50);
+        DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) written -> 0x%08lx\n", status);
+        ElanDelayMs(80);
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
 
-        DbgPrint("ELAN1200: --- step C: input mode 2 2 (touchscreen) ---\n");
-        mode[0] = 0x02;
-        mode[1] = 0x02;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
-        DbgPrint("ELAN1200: SET_REPORT(0x03 = 02 02) written -> 0x%08lx\n", status);
-        ElanDelayMs(50);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
+        /* Feature 0x05 is the device configuration: bit 0 surface switch,
+         * bit 1 button switch. A touchpad wants both on, which is what a
+         * touchpad driver sets along with the input mode.
+         */
+        DbgPrint("ELAN1200: --- step E2: feature 0x05 = 03 (surface + buttons) ---\n");
+        {
+            UCHAR switches[1];
 
-        DbgPrint("ELAN1200: --- step D: reset, then input mode 3 3 again ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        ElanDelayMs(60);
-        status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
-                                 HIDI2C_TYPE_NONE, 0);
-        ElanDelayMs(100);
-        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        ElanDelayMs(60);
-        mode[0] = 0x03;
-        mode[1] = 0x03;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
-        DbgPrint("ELAN1200: step D done, SET_REPORT -> 0x%08lx\n", status);
-        ElanDelayMs(50);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
+            switches[0] = 0x03;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 1);
+            DbgPrint("ELAN1200: SET_REPORT(0x05 = 03) written -> 0x%08lx\n", status);
+            ElanDelayMs(80);
+            ElanReadInputReport(Device);
+            ElanReadInputReport(Device);
+        }
+
+        if (Device->LastReportId != ELAN_REPORT_TOUCH)
+        {
+            DbgPrint("ELAN1200: --- step F: reset, in case the mode latches ---\n");
+            status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                     HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+            ElanDelayMs(60);
+            status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
+                                     HIDI2C_TYPE_NONE, 0);
+            ElanDelayMs(100);
+            status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                     HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+            ElanDelayMs(60);
+            ElanReadInputReport(Device);
+            ElanReadInputReport(Device);
+            ElanReadInputReport(Device);
+        }
+
+        if (Device->LastReportId != ELAN_REPORT_TOUCH)
+        {
+            DbgPrint("ELAN1200: --- step G: back to 00 00 so the pad keeps working ---\n");
+            mode[0] = 0x00;
+            mode[1] = 0x00;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
+            DbgPrint("ELAN1200: SET_REPORT(0x03 = 00 00) written -> 0x%08lx\n", status);
+            ElanDelayMs(80);
+            ElanReadInputReport(Device);
+            ElanReadInputReport(Device);
+        }
+
+        DbgPrint("ELAN1200: report id after the ladder: 0x%02x (want 0x04)\n",
+                 Device->LastReportId);
     }
 
     /* --- M3: interrupt, or the polling fallback ---
