@@ -1929,7 +1929,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v62"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v63"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2441,8 +2441,15 @@ ElanRestartControllerDevice(
      * the logs 39, 41 and 42, which is where the whole idea of waking the
      * block from inside the driver went missing.
      */
+    /* v63: this WDK does not answer the sizing call with INFO_LENGTH_MISMATCH,
+     * it answers STATUS_BUFFER_TOO_SMALL (0xC0000023) - that is what the log 43
+     * printed, "cannot list the pci devices 0xc0000023, 25 needed". Both are
+     * "tell me how much room you want", so both are accepted, and the list is
+     * sized again if it grew between the two calls.
+     */
     status = IoEnumerateDeviceObjectList(pciDriver, NULL, 0, &needed);
-    if (status == STATUS_INFO_LENGTH_MISMATCH)
+    if (status == STATUS_INFO_LENGTH_MISMATCH ||
+        status == STATUS_BUFFER_TOO_SMALL)
     {
         status = STATUS_SUCCESS;
     }
@@ -2455,44 +2462,75 @@ ElanRestartControllerDevice(
         return FALSE;
     }
 
-    list = (PDEVICE_OBJECT *)ExAllocatePoolWithTag(NonPagedPool,
-                                                   needed * sizeof(PDEVICE_OBJECT),
-                                                   ELAN1200_TAG);
+    for (i = 0; i < 4 && list == NULL && needed > 0; i++)
+    {
+        list = (PDEVICE_OBJECT *)ExAllocatePoolWithTag(NonPagedPool,
+                                                       needed * sizeof(PDEVICE_OBJECT),
+                                                       ELAN1200_TAG);
+        if (list == NULL)
+        {
+            break;
+        }
+
+        count = 0;
+        status = IoEnumerateDeviceObjectList(pciDriver, list,
+                                             needed * sizeof(PDEVICE_OBJECT),
+                                             &count);
+        if (NT_SUCCESS(status))
+        {
+            break;
+        }
+
+        ExFreePoolWithTag(list, ELAN1200_TAG);
+        list = NULL;
+
+        if (status != STATUS_BUFFER_TOO_SMALL)
+        {
+            break;
+        }
+
+        needed = count + 8;
+    }
+
     if (list == NULL)
     {
+        DbgPrint("ELAN1200: restart: the pci device list will not fit"
+                 " 0x%08lx\n", status);
         ObDereferenceObject(pciDriver);
         return FALSE;
     }
 
-    status = IoEnumerateDeviceObjectList(pciDriver, list,
-                                         needed * sizeof(PDEVICE_OBJECT), &count);
-
     DbgPrint("ELAN1200: restart: pci has %lu device objects, looking for %04lx\n",
              count, wanted);
 
-    if (NT_SUCCESS(status))
+    for (i = 0; i < count; i++)
     {
-        for (i = 0; i < count; i++)
+        ULONG address = 0;
+        ULONG length = 0;
+
+        if (!NT_SUCCESS(IoGetDeviceProperty(list[i], DevicePropertyAddress,
+                                            sizeof(address), &address, &length)))
         {
-            ULONG address = 0;
-            ULONG length = 0;
-
-            if (!NT_SUCCESS(IoGetDeviceProperty(list[i], DevicePropertyAddress,
-                                                sizeof(address), &address, &length)))
-            {
-                continue;
-            }
-
-            if ((address & 0xFFFF) != wanted)
-            {
-                continue;
-            }
-
-            DbgPrint("ELAN1200: restart: telling PnP that device %p at %04lx is"
-                     " not well, so it starts it again\n", list[i], address);
-            IoInvalidateDeviceState(list[i]);
-            done = TRUE;
+            continue;
         }
+
+        if ((address & 0xFFFF) != wanted)
+        {
+            if (done == FALSE)
+            {
+                /* only while nothing has matched: it is what we need to see if
+                 * the address is not where we think it is
+                 */
+                DbgPrint("ELAN1200: restart: saw device %p at address %04lx\n",
+                         list[i], address & 0xFFFF);
+            }
+            continue;
+        }
+
+        DbgPrint("ELAN1200: restart: telling PnP that device %p at %04lx is"
+                 " not well, so it starts it again\n", list[i], address);
+        IoInvalidateDeviceState(list[i]);
+        done = TRUE;
     }
 
     for (i = 0; i < count; i++)

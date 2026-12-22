@@ -1,98 +1,89 @@
-ELAN1200 v62 - EL REARRANQUE QUE NUNCA SE PIDIO
-===============================================
+ELAN1200 v63 - EL CODIGO DE ERROR DEL TAMANO, Y EL REINICIO QUE FALTA
+=====================================================================
 
-El fallo de verdad, y llevaba ahi desde la v57
+Lo que dice el log 43
 ---------------------------------------------------------------------------
-El driver pedia a Plug and Play que rearrancara el dispositivo 8086:9d61...
-bueno, eso decia el codigo. En los logs 39, 41 y 42 no hay ni una linea
-"restart:". Nunca se pedia. Y no se pedia por esto:
+Por fin se ve el reintento funcionando... y fallando en la primera llamada:
 
-    status = IoEnumerateDeviceObjectList(pciDriver, NULL, 0, &needed);
-    if (!NT_SUCCESS(status) || needed == 0) return FALSE;
+    restart: cannot list the pci devices 0xc0000023, 25 needed
 
-Esa llamada, hecha asi, NO es para que funcione: es para preguntar cuanto sitio
-hace falta, y Windows contesta a proposito con STATUS_INFO_LENGTH_MISMATCH
-(0xC0000004). Como eso no es "success", el codigo se volvia por donde habia
-venido, en silencio, sin imprimir nada. Durante cinco versiones.
+0xC0000023 es STATUS_BUFFER_TOO_SMALL. O sea que esta version de Windows no
+contesta a la pregunta "cuanto sitio hace falta" con STATUS_INFO_LENGTH_MISMATCH
+sino con STATUS_BUFFER_TOO_SMALL, y yo solo aceptaba la primera. El mismo error
+de bulto que en la v62, con otro codigo. Ya estan los dos aceptados, y ademas la
+lista se vuelve a dimensionar si crece entre las dos llamadas.
 
-Y el rearranque es lo unico que ha despertado nunca a este bloque: en el log 39
-lo despertaste a mano desde el Administrador de dispositivos y el panel
-contesto - el descriptor HID entero, con su vid 04f3 - entre las 39.527 y las
-39.591, y a las 39.726 ya estaba muerto otra vez.
+Y una cosa mas que he puesto para no volver a ir a ciegas: si el dispositivo no
+aparece, el log ahora escribe las direcciones que SI ha visto:
 
-Que cambia la v62
+    restart: saw device FFFFFA8... at address 1400
+    restart: saw device FFFFFA8... at address 1500
+    ...
+
+Asi, si 1501 no esta donde creemos, lo veremos en la siguiente ronda.
+
+Lo que de verdad falta: reiniciar
 ---------------------------------------------------------------------------
-1) EL REARRANQUE SE PIDE, Y SE VE EN EL LOG. Se arregla la comprobacion y se
-   registra todo, incluso cuando no hay nada que hacer:
+Y esto es culpa mia por no haberlo dicho bien. El paquete del dueno (elanown)
+se ha instalado DOS veces con el equipo en marcha, y las dos veces ha quedado en
+error 28. En Windows 7, atar un driver a un dispositivo que hasta ahora no tenia
+ninguno no siempre se hace en caliente: el paquete entra en la tienda, pero el
+dispositivo no lo carga hasta el arranque siguiente. Error 28 con el equipo en
+marcha es exactamente lo que se ve en ese caso.
 
-       restart: pci has 128 device objects, looking for 000f1
-       restart: telling PnP that device FFFFFA8... at 000f1 is not well, so it
-       starts it again
-       restart: asked, give it a second or two
+Nunca lo has reiniciado despues de instalarlo. La v63 lo dice con todas las
+letras al final del instalador, porque es la mitad del asunto.
 
-2) SE PIDE CADA SEIS SEGUNDOS, en lugar de cada minuto y solo tres veces. Tres
-   intentos del driver son seis segundos, que es mas o menos lo que tarda una
-   persona en hacerlo a mano en el Administrador de dispositivos.
-
-3) Y DESPUES DEL REARRANQUE, EL MODO A LA PRIMERA. Esto es lo importante: la
-   ventana en la que el bloque esta encendido dura CIEN MILISEGUNDOS. La v58
-   los gastaba imprimiendo y leyendo el descriptor HID antes de intentar nada
-   util. Ahora, en cuanto el bloque contesta, lo primero y unico que sale al
-   bus es la escritura del modo touchpad; si entra, empieza el sondeo de
-   10 ms en ese mismo instante.
-
-       fast: the controller answered after 37 ms, writing the mode at once
-       el bloque volvio y el panel acepto el modo.
-       polling every 10 ms (controller mode)
-
-   El sondeo no es cosmetico: en el log 40 el bloque aguanto 766 segundos
-   justamente porque el driver lo estaba leyendo cada 10 ms. Se apago dos
-   segundos despues de que tu dejaras de tocar. Si conseguimos entrar en la
-   ventana, es el propio sondeo el que lo mantiene despierto.
-
-4) LO MISMO CUANDO SE MUERE A MITAD DE SESION. Si el bloque se apaga con el
-   driver ya funcionando, el camino de recuperacion pide el rearranque y la
-   ventana rapida antes de tocar nada mas.
-
-5) SE ACABARON LOS HASHS DEL INSTALADOR. Copiar, arrancar y mirar el log. Las
-   comprobaciones solo han servido para gastar rondas: fuera.
-
-Que tiene que salir, en orden
+Y por que el dueno es el unico camino
 ---------------------------------------------------------------------------
-A los pocos segundos de arrancar el servicio:
+En el log 39, el bloque desperto a las 39.52 con esto:
 
-    ELAN1200: ***** ELAN1200 v62, built ...
-    ELAN1200: --- hardware attempt 1, full PCI cycle ---
-    ELAN1200: restart: pci has N device objects, looking for 000f1
-    ELAN1200: restart: asked, give it a second or two
-    ELAN1200: fast: the controller never answered in 3000 ms     <- si no va
-    ... seis segundos despues, otra vez ...
+    PCI command 0x0000
+    PMCSR 0x000b        <- en D3hot
+    D0 -> D0, PMCSR now 0x0008
+    LPSS resets 0x204: 0 -> 7, caps 0x2fc = 1
 
-Y si entra:
+Ese 0x000b es la clave: al deshabilitar el dispositivo, Windows lo mando a
+D3hot de verdad, y al habilitarlo lo trajo a D0 y con eso el bloque recibio
+corriente. Nuestro ciclo de PCI escribe D3hot igual... y siempre lee 0x0008:
+el sistema no le hace caso, porque el dueno de ese estado de energia es el
+administrador de energia de Windows, no un driver cualquiera que escriba en el
+espacio de configuracion. Solo un driver de funcion puede pedir ese ciclo.
 
-    ELAN1200: fast: the controller answered after 37 ms, writing the mode at once
-    ELAN1200: el bloque volvio y el panel acepto el modo.
-    ELAN1200: polling every 10 ms (controller mode)
-    ELAN1200: irq=0 reports=1 changes=1 id=0x04 len=16 data=04 ...
+Por eso el dueno no es un extra: es el unico mecanismo que ha funcionado nunca.
 
-Si sale "restart: pci has N device objects" pero nunca "telling PnP", el
-dispositivo no esta donde se busca y el log dira que direcciones ha mirado.
-
-Como se pone
+Que cambia la v63
 ---------------------------------------------------------------------------
-Descomprime, 1-instalar-y-arrancar.bat como administrador (version con log) o
-INSTALAR.bat (version de distribucion, sin log). Sin comprobaciones de hash, sin
-pasos previos. Reinicia si te lo pide, y si no, arranca el servicio directamente.
+1) Los dos codigos de "dime cuanto sitio" aceptados, y la lista reintentada.
+2) Las direcciones vistas, en el log, cuando no hay coincidencia.
+3) El driver se instala con start= system: arranca al principio del arranque en
+   lugar de a los 25 segundos, para llegar al bloque antes de que se duerma.
+   (En el log 40 el bloque estaba vivo a los 8.47 y aguanto 766 segundos porque
+   el driver lo leia cada 10 ms: si llegamos antes, puede que no haga falta
+   despertarlo.)
+4) El instalador pide el reinicio de forma explicita y explica por que.
 
-Si el bloque vuelve, no lo toques: dejalo quieto dos minutos y vuelve. Si sigue
-ahi, la v62 es la buena y la v63 es limpieza.
+Como se prueba
+---------------------------------------------------------------------------
+1. Descomprime, 1-instalar-y-arrancar.bat como administrador.
+2. REINICIA. Sin reiniciar no vale.
+3. Tras reiniciar, abre DebugView (Capture Kernel) y no toques el touchpad
+   treinta segundos.
+4. Manda el log.
+
+Lo que hay que buscar, en este orden:
+
+    ELAN1200OWN: v61: the device is ours, it stays in D0     <- el dueno
+    ELAN1200: restart: pci has N device objects, looking for 1501
+    ELAN1200: restart: telling PnP that device ... at 1501 is not well
+    ELAN1200: fast: the controller answered after N ms, writing the mode at once
+
+Con la primera linea, el bloque no se apaga y el resto sobra. Con la tercera,
+tenemos el mecanismo. Y si solo sale "saw device ... at address 14xx", ya se
+donde esta el fallo y lo arreglo en una.
 
 Lo que sigue igual
 ---------------------------------------------------------------------------
-- dos dedos: clic derecho solo si el par esta junto (PairSpread 50)
-- solo el primer dedo manda
-- los valores por defecto en todos los caminos
-- 1,2 segundos dormidos en D3hot en el ciclo de PCI
-- la reanudacion se detecta por el salto del reloj
-- el dueno elanown.sys sigue en el paquete, pero ya no es la esperanza: si no
-  entra, el driver se defiende solo
+- valores por defecto en todos los caminos, dos dedos, primer dedo manda
+- 1,2 s dormidos en D3hot en el ciclo de PCI, reanudacion por salto de reloj
+- sin comprobaciones de hash en el instalador

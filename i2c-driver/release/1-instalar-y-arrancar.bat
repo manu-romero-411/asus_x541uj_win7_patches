@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ELAN1200 v62 - la version con log
+title ELAN1200 v63 - la version con log
 net session >nul 2>&1
 if errorlevel 1 (
     echo EJECUTA ESTE FICHERO COMO ADMINISTRADOR.
@@ -10,13 +10,13 @@ if errorlevel 1 (
 cd /d "%~dp0"
 
 echo ==================================================================
-echo   ELAN1200 v62 - version CON LOG ^(elan1200-diag.sys^)
+echo   ELAN1200 v63 - version CON LOG ^(elan1200-diag.sys^)
 echo ==================================================================
 echo.
 echo   Abre DebugView como administrador, Capture -^> Capture Kernel,
 echo   y comprueba que esta capturando. Luego vuelve aqui.
 echo.
-echo   En el log tiene que salir:  ***** ELAN1200 v62, built ...
+echo   En el log tiene que salir:  restart: pci has ...  y  ***** v63
 echo.
 pause
 echo.
@@ -33,25 +33,24 @@ if errorlevel 1 (
     exit /b 1
 )
 echo    hecho.
-echo 3) Servicio y arranque ...
-sc create elan1200 type= kernel start= demand error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 3 /f >nul
+echo 3) Servicio de arranque del sistema ...
+sc create elan1200 type= kernel start= system error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 1 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v LegacyMode /t REG_DWORD /d 1 /f >nul
 sc start elan1200 >nul 2>&1
-echo    codigo: %errorlevel%
-echo 4) Dueno del bloque, si se deja ...
+echo    hecho.
+echo 4) Paquete del dueno ...
 if exist elanown.inf pnputil -i -a elanown.inf >nul 2>&1
 echo    hecho.
 echo.
 echo ==================================================================
-echo   ESPERA 30 SEGUNDOS SIN TOCAR NADA
-echo   Cada seis segundos el driver le pide a Windows que rearranque el
-echo   8086:9d61, y en cuanto el bloque contesta le escribe el modo.
+echo   REINICIA AHORA. Es la unica forma de que el dueno se ate al
+echo   8086:9d61 y de que el driver llegue antes al bloque.
 echo ==================================================================
-timeout /t 30 /nobreak >nul
-sc query elan1200 | findstr /i "STATE ESTADO"
 echo.
-echo   Ahora mueve el dedo. Guarda el log ^(File -^> Save As^) y mandalo.
+echo   Tras reiniciar: abre DebugView y no toques el touchpad 30 s.
+echo.
+sc query elan1200 | findstr /i "STATE ESTADO"
 echo.
 pause
 exit /b 0
