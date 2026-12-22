@@ -514,14 +514,19 @@ ElanAddDevice(
 static ULONG
 ElanUptimeSeconds(VOID)
 {
-    LARGE_INTEGER ticks;
+    LARGE_INTEGER counter;
+    LARGE_INTEGER frequency;
 
-    /* KeQueryTickCount is in 100 ns units and needs no setup, which is why it
-     * is used here instead of a timer: the whole point of this round is to
-     * know how long the machine had been up when each read was made.
+    /* KeQueryTickCount returned 0 on every line in v20, so it is useless here
+     * for stamping the log. The performance counter is monotonic and its
+     * frequency is known, which is all this needs.
      */
-    KeQueryTickCount(&ticks);
-    return (ULONG)(ticks.QuadPart / 10000000);
+    counter = KeQueryPerformanceCounter(&frequency);
+    if (frequency.QuadPart == 0)
+    {
+        return 0;
+    }
+    return (ULONG)(counter.QuadPart / frequency.QuadPart);
 }
 
 static VOID
@@ -852,60 +857,96 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v20: read only, and watch it over time ---
-     * v19 proved two things at once. First, features 0x05 and 0x07 do exist
-     * and read fine (05 00 and 00 00); what v17 saw as garbage was a wedged
-     * pad, not a missing report. Second, and this is the one that matters:
-     * the pad was already silent at the baseline, before a single feature was
-     * written, so the mode is not what silences it. And the reset does wipe
-     * the mode (03 00 before, 00 00 after), so nothing of v19 survives it.
+    /* --- v21: the mode, and nothing but the mode ---
+     * v20 settled it: with SET_POWER on and not one other write, the pad
+     * streamed ten reports out of ten in all twenty bursts, started at 3.4 s
+     * of uptime and answered with real movement (01 00 e0 0f, 01 00 05 ef).
+     * No reset, no feature write, no waiting. Whatever was killing it before
+     * was in what we wrote, not in when we started.
      *
-     * The v15 session, the only one where the pad streamed (id 0x01, 665
-     * reports), did the same three steps as v19. What differs is the clock:
-     * v15 ran 21 s after boot, v19 ran at 6 s. So this round writes nothing
-     * at all, not even a reset, and just reads for forty seconds while
-     * stamping how long the machine has been up. If the reports appear on
-     * their own at some point, the pad needs time and nothing else.
+     * So this round writes one thing at a time and reads after each, so the
+     * log names the exact instruction that stops the pad. The reset is gone
+     * for good: v19 showed it also wipes the mode, which makes it useless
+     * even when it does not kill the pad.
      */
     {
-        ULONG round;
-        ULONG total = 0;
-        ULONG firstAt = 0;
+        UCHAR mode[2];
+        UCHAR switches[1];
+        UCHAR buttonType[1];
+        ULONG good;
 
-        DbgPrint("ELAN1200: --- v20: read only, nothing written but power ---\n");
-
+        DbgPrint("ELAN1200: --- v21 stage 0: power, no reset, no writes ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        DbgPrint("ELAN1200: SET_POWER on -> 0x%08lx at %lu s of uptime\n",
-                 status, ElanUptimeSeconds());
         ElanDelayMs(100);
+        good = ElanBurstReads(Device, 10, 0, "stage 0");
+        DbgPrint("ELAN1200: stage 0 -> %lu of 10, id 0x%02x at %lu s\n",
+                 good, Device->LastReportId, ElanUptimeSeconds());
 
-        for (round = 0; round < 20; round++)
+        DbgPrint("ELAN1200: --- v21 stage 1: write feature 0x03 = 03 00 ---\n");
+        mode[0] = 0x03;
+        mode[1] = 0x00;
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+        DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) -> 0x%08lx\n", status);
+        ElanDelayMs(80);
+
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
+                                 HIDI2C_TYPE_FEATURE, 0x03);
+        ElanDelayMs(50);
+        ElanReadCommandResponse(Device, "  read back 0x03");
+
+        good = ElanBurstReads(Device, 20, 10, "stage 1");
+        DbgPrint("ELAN1200: stage 1 -> %lu of 20, id 0x%02x at %lu s\n",
+                 good, Device->LastReportId, ElanUptimeSeconds());
+
+        if (Device->LastReportId == ELAN_REPORT_TOUCH)
         {
-            ULONG good = ElanBurstReads(Device, 10, 0, "burst");
-
-            total += good;
-            if (good != 0 && firstAt == 0)
-            {
-                firstAt = ElanUptimeSeconds();
-            }
-
-            DbgPrint("ELAN1200: at %lu s of uptime: %lu of 10 in this burst, %lu total\n",
-                     ElanUptimeSeconds(), good, total);
-            ElanDelayMs(2000);
-        }
-
-        if (total != 0)
-        {
-            DbgPrint("ELAN1200: --- the pad does stream: %lu reports, first at %lu s ---\n",
-                     total, firstAt);
+            DbgPrint("ELAN1200: --- v21 stage 2: touch reports! set 0x05 and 0x07 ---\n");
+            switches[0] = 0x03;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 1, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x05 = 03) -> 0x%08lx\n", status);
+            ElanDelayMs(60);
+            buttonType[0] = 0x00;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x07, buttonType, 1, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x07 = 00) -> 0x%08lx\n", status);
+            ElanDelayMs(60);
+            good = ElanBurstReads(Device, 30, 10, "stage 2");
+            DbgPrint("ELAN1200: stage 2 -> %lu of 30, id 0x%02x\n",
+                     good, Device->LastReportId);
         }
         else
         {
-            DbgPrint("ELAN1200: --- forty seconds of reading, not one report ---\n");
+            DbgPrint("ELAN1200: --- v21 stage 3: back to mouse mode, does it revive? ---\n");
+            mode[0] = 0x00;
+            mode[1] = 0x00;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x03 = 00 00) -> 0x%08lx\n", status);
+            ElanDelayMs(80);
+            good = ElanBurstReads(Device, 20, 10, "stage 3");
+            DbgPrint("ELAN1200: stage 3 -> %lu of 20, id 0x%02x\n",
+                     good, Device->LastReportId);
+
+            if (good == 0)
+            {
+                DbgPrint("ELAN1200: --- v21 stage 4: power off and on, still no reset ---\n");
+                /* 0x01 is the sleep state in HID over I2C, there is no
+                 * "off": sleep then on is the only power cycle available
+                 * without the reset, and the reset is what we are avoiding.
+                 */
+                status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                         HIDI2C_TYPE_NONE, HIDI2C_POWER_SLEEP);
+                ElanDelayMs(150);
+                status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                         HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+                DbgPrint("ELAN1200: power cycle -> 0x%08lx\n", status);
+                ElanDelayMs(150);
+                good = ElanBurstReads(Device, 20, 10, "stage 4");
+                DbgPrint("ELAN1200: stage 4 -> %lu of 20, id 0x%02x\n",
+                         good, Device->LastReportId);
+            }
         }
 
-        DbgPrint("ELAN1200: --- verdict: input report id 0x%02x, pad left untouched ---\n",
+        DbgPrint("ELAN1200: --- verdict: input report id 0x%02x (want 0x04) ---\n",
                  Device->LastReportId);
     }
 
