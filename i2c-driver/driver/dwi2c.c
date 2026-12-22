@@ -794,6 +794,49 @@ ElanSendCommand(
     return ElanI2cTransfer(Device, frame, length, NULL, 0);
 }
 
+/* SET_REPORT is one write transaction: command register address, the command,
+ * then the data register address and the report body. The body carries its own
+ * overall length in the first two bytes, and that length counts those two
+ * bytes as well, the way the HID over I2C stacks frame it.
+ */
+NTSTATUS
+ElanSetReport(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ UCHAR ReportType,
+    _In_ UCHAR ReportId,
+    PUCHAR Data,
+    _In_ ULONG DataLength
+    )
+{
+    UCHAR frame[2 + 2 + 2 + 2 + 1 + 8];
+    USHORT stored;
+    ULONG i;
+
+    if (ReportId >= 0x0F || DataLength > 8)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    frame[0] = (UCHAR)(ELAN_COMMAND_REG & 0xFF);
+    frame[1] = (UCHAR)(ELAN_COMMAND_REG >> 8);
+    frame[2] = (UCHAR)((ReportType << 4) | ReportId);
+    frame[3] = HIDI2C_CMD_SET_REPORT;
+    frame[4] = (UCHAR)(ELAN_DATA_REG & 0xFF);
+    frame[5] = (UCHAR)(ELAN_DATA_REG >> 8);
+
+    stored = (USHORT)(2 + 1 + DataLength);
+    frame[6] = (UCHAR)(stored & 0xFF);
+    frame[7] = (UCHAR)(stored >> 8);
+    frame[8] = ReportId;
+
+    for (i = 0; i < DataLength; i++)
+    {
+        frame[9 + i] = Data[i];
+    }
+
+    return ElanI2cTransfer(Device, frame, 9 + DataLength, NULL, 0);
+}
+
 /* Whatever the pad answered to the last command lands in the data register,
  * prefixed, like input reports, with its own two-byte length.
  */

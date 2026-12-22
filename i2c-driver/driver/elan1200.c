@@ -504,6 +504,7 @@ ElanReadInputReport(
     UCHAR buffer[ELAN_MAX_INPUT_LEN];
     NTSTATUS status;
     USHORT length;
+    BOOLEAN changed;
 
     RtlZeroMemory(buffer, sizeof(buffer));
 
@@ -525,17 +526,31 @@ ElanReadInputReport(
         return;     /* padding frame or transient */
     }
 
+    /* This pad replays its last report when the host reads it and nothing
+     * new has happened, so counting real changes is the only way to see
+     * whether the finger is moving. Printing every change would flood
+     * the log at 100 Hz, hence one in twenty five.
+     */
+    changed = (BOOLEAN)(RtlCompareMemory(buffer, Device->LastReport,
+                                         sizeof(buffer)) != sizeof(buffer));
+    if (changed)
+    {
+        InterlockedIncrement(&Device->ReportChanges);
+    }
     Device->LastReportId = buffer[2];
     RtlCopyMemory(Device->LastReport, buffer, sizeof(buffer));
 
     InterlockedIncrement(&Device->ReportCount);
 
-    if (Device->ReportCount <= 40 || (Device->ReportCount % 200) == 0)
+    if (Device->ReportCount <= 40 ||
+        (Device->ReportCount % 100) == 0 ||
+        (changed && (Device->ReportChanges % 25) == 0))
     {
-        DbgPrint("ELAN1200: irq=%ld reports=%ld id=0x%02x len=%u"
+        DbgPrint("ELAN1200: irq=%ld reports=%ld changes=%ld id=0x%02x len=%u"
                  " data=%02x %02x %02x %02x %02x %02x %02x %02x"
                  " | raw %02x %02x %02x %02x %02x %02x\n",
-                 Device->IrqCount, Device->ReportCount, buffer[2], length,
+                 Device->IrqCount, Device->ReportCount, Device->ReportChanges,
+                 buffer[2], length,
                  buffer[2], buffer[3], buffer[4], buffer[5],
                  buffer[6], buffer[7], buffer[8], buffer[9],
                  buffer[10], buffer[11], buffer[12], buffer[13],
@@ -750,15 +765,19 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v11: speak the protocol the pad actually expects ---
-     * Every command is two bytes behind the command register address:
-     * (report type << 4) | report id, then the opcode. SET_POWER carries the
-     * power state in the report id field, and the 60 ms wait after it is not
-     * optional: several of these pads drop the power up request otherwise.
-     * Each step is followed by a look at the data register, so the log says
-     * which one the pad answered.
+    /* --- v12: ask the pad for its report protocol ---
+     * The pad now answers commands and streams, but what it streams is report
+     * 0x01: two buttons and relative X/Y deltas, which is the boot mouse
+     * report. Its own report 0x04, the digitizer one with absolute position,
+     * only shows up once the host selects the report protocol. Same order as
+     * the HID over I2C stacks: power on, reset, then SET_PROTOCOL.
      */
     {
+        UCHAR para[2];
+
+        para[0] = 0x02;
+        para[1] = 0x02;
+
         DbgPrint("ELAN1200: --- step 1: SET_POWER on ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
@@ -778,27 +797,41 @@ ElanBringUp(
         DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
         ElanDelayMs(60);
 
-        DbgPrint("ELAN1200: --- input reads after power on ---\n");
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-
-        DbgPrint("ELAN1200: --- step 4: GET_REPORT input 0x04 ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_INPUT, ELAN_REPORT_TOUCH);
-        DbgPrint("ELAN1200: GET_REPORT(0x04) written -> 0x%08lx\n", status);
+        DbgPrint("ELAN1200: --- step 4: GET_PROTOCOL ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_PROTOCOL,
+                                 HIDI2C_TYPE_NONE, 0);
+        DbgPrint("ELAN1200: GET_PROTOCOL written -> 0x%08lx\n", status);
         ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "GET_REPORT(0x04)");
+        ElanReadCommandResponse(Device, "GET_PROTOCOL");
 
-        DbgPrint("ELAN1200: --- input reads after GET_REPORT 0x04 ---\n");
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-
-        DbgPrint("ELAN1200: --- step 5: GET_REPORT feature 0x0d ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, ELAN_REPORT_FEATURE_0D);
-        DbgPrint("ELAN1200: GET_REPORT(0x0d) written -> 0x%08lx\n", status);
+        DbgPrint("ELAN1200: --- step 5: SET_PROTOCOL report ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_PROTOCOL,
+                                 HIDI2C_TYPE_NONE, 1);
+        DbgPrint("ELAN1200: SET_PROTOCOL(1) written -> 0x%08lx\n", status);
         ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "GET_REPORT(0x0d)");
+
+        DbgPrint("ELAN1200: --- step 6: GET_PROTOCOL again ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_PROTOCOL,
+                                 HIDI2C_TYPE_NONE, 0);
+        DbgPrint("ELAN1200: GET_PROTOCOL written -> 0x%08lx\n", status);
+        ElanDelayMs(50);
+        ElanReadCommandResponse(Device, "GET_PROTOCOL");
+
+        DbgPrint("ELAN1200: --- input reads after SET_PROTOCOL ---\n");
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+
+        DbgPrint("ELAN1200: --- step 7: SET_REPORT feature 0x03 = 02 02 ---\n");
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, para, 2);
+        DbgPrint("ELAN1200: SET_REPORT(feature 0x03) written -> 0x%08lx\n", status);
+        ElanDelayMs(50);
+        ElanReadCommandResponse(Device, "SET_REPORT(0x03)");
+
+        DbgPrint("ELAN1200: --- input reads after SET_REPORT 0x03 ---\n");
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
     }
 
     /* --- M3: interrupt, or the polling fallback ---

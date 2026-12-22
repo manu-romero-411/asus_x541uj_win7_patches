@@ -69,6 +69,10 @@
 #define HIDI2C_CMD_RESET        0x01
 #define HIDI2C_CMD_GET_REPORT   0x02
 #define HIDI2C_CMD_SET_REPORT   0x03
+#define HIDI2C_CMD_GET_IDLE     0x04
+#define HIDI2C_CMD_SET_IDLE     0x05
+#define HIDI2C_CMD_GET_PROTOCOL 0x06
+#define HIDI2C_CMD_SET_PROTOCOL 0x07
 #define HIDI2C_CMD_SET_POWER    0x08
 
 #define HIDI2C_TYPE_NONE        0
@@ -205,6 +209,7 @@ typedef struct _ELAN1200_DEVICE
     volatile LONG       AbortCount;
     KDPC                ReportDpc;
     ULONG               LastReportId;
+    ULONG               ReportChanges;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */
@@ -214,6 +219,15 @@ typedef struct _ELAN1200_DEVICE
 } ELAN1200_DEVICE, *PELAN1200_DEVICE;
 
 /* --- dwi2c.c --- */
+NTSTATUS
+ElanSetReport(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ UCHAR ReportType,
+    _In_ UCHAR ReportId,
+    PUCHAR Data,
+    _In_ ULONG DataLength
+    );
+
 NTSTATUS
 ElanSendCommand(
     _Inout_ PELAN1200_DEVICE Device,
