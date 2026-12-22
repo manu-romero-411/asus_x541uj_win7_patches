@@ -296,6 +296,15 @@ typedef struct _ELAN1200_DEVICE
     LONG                FiltX;              /* smoothed delta, sixteenths */
     LONG                FiltY;
     ULONG               Smooth;
+    ULONG               DoubleTapMs;         /* speed: how close in time */
+    ULONG               DoubleTapArea;       /* area: how close on the pad */
+    LONG                LastTapX;
+    LONG                LastTapY;
+    ULONG               PalmSize;            /* 0 = off, see the log */
+    ULONG               ContactWidth;
+    ULONG               ContactHeight;
+    ULONG               ContactMaxSize;
+    BOOLEAN             PalmSeen;
     LONG                TapAccX;            /* pointer travel during a tap */
     LONG                TapAccY;
     ULONG               ButtonBand;         /* bottom strip that holds the buttons */
