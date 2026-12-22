@@ -109,6 +109,11 @@ ElanUnload(
     );
 
 static VOID
+ElanStopConfigThread(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+static VOID
 ElanDelayMs(
     _In_ ULONG Milliseconds
     );
@@ -418,8 +423,19 @@ ElanLegacyStop(
     }
 
     g_LegacyDevice->Started = FALSE;
+
+    /* Everything that runs on its own has to be gone before the structure is
+     * freed: the settings thread first, then the poll DPC. v40 freed the
+     * device with a settings work item still queued, and stopping the driver
+     * took the machine down.
+     */
+    ElanStopConfigThread(g_LegacyDevice);
+
     KeCancelTimer(&g_LegacyDevice->PollTimer);
     KeFlushQueuedDpcs();
+    KeCancelTimer(&g_LegacyDevice->PollTimer);
+    KeFlushQueuedDpcs();
+
     ElanUnmapController(g_LegacyDevice);
     ExFreePoolWithTag(g_LegacyDevice, ELAN1200_TAG);
     g_LegacyDevice = NULL;
@@ -1543,20 +1559,92 @@ ElanRefreshSettings(
     InterlockedIncrement(&Device->ConfigReads);
 }
 
+/* Re-reads the settings every two seconds from a system thread.
+ *
+ * v40 used a work item for this and freed it with IoFreeWorkItem in the stop
+ * path without knowing whether it was queued or running. Stopping the driver
+ * with the work item in flight is a bugcheck, and that is what took the
+ * machine down. A thread can be stopped and waited for, so it cannot outlive
+ * the device.
+ */
 static VOID
-ElanConfigWorker(
-    _In_ PDEVICE_OBJECT DeviceObject,
-    _In_opt_ PVOID Context
+ElanConfigThread(
+    _In_ PVOID Context
     )
 {
     PELAN1200_DEVICE device = (PELAN1200_DEVICE)Context;
+    LARGE_INTEGER timeout;
 
-    UNREFERENCED_PARAMETER(DeviceObject);
-
-    if (device != NULL && device->Started)
+    for (;;)
     {
-        ElanRefreshSettings(device, TRUE);
+        timeout.QuadPart = -20000000LL;     /* two seconds */
+
+        KeWaitForSingleObject(&device->ConfigEvent, Executive, KernelMode,
+                              FALSE, &timeout);
+
+        if (device->ConfigStop)
+        {
+            break;
+        }
+        if (device->Started)
+        {
+            ElanRefreshSettings(device, TRUE);
+        }
     }
+
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static NTSTATUS
+ElanStartConfigThread(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    HANDLE handle = NULL;
+    NTSTATUS status;
+
+    KeInitializeEvent(&Device->ConfigEvent, NotificationEvent, FALSE);
+    Device->ConfigStop = FALSE;
+    Device->ConfigThread = NULL;
+
+    status = PsCreateSystemThread(&handle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                  ElanConfigThread, Device);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: no config thread 0x%08lx, settings need a restart\n",
+                 status);
+        return status;
+    }
+
+    status = ObReferenceObjectByHandle(handle, THREAD_ALL_ACCESS, NULL,
+                                       KernelMode,
+                                       (PVOID *)&Device->ConfigThread, NULL);
+    ZwClose(handle);
+
+    if (!NT_SUCCESS(status))
+    {
+        Device->ConfigThread = NULL;
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+
+static VOID
+ElanStopConfigThread(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    if (Device->ConfigThread == NULL)
+    {
+        return;
+    }
+
+    Device->ConfigStop = TRUE;
+    KeSetEvent(&Device->ConfigEvent, IO_NO_INCREMENT, FALSE);
+    KeWaitForSingleObject(Device->ConfigThread, Executive, KernelMode,
+                          FALSE, NULL);
+    ObDereferenceObject(Device->ConfigThread);
+    Device->ConfigThread = NULL;
 }
 
 /* Natural scrolling: the content follows the fingers, so a finger moving up
@@ -2070,16 +2158,6 @@ ElanPollDpc(
     {
         ElanReadInputReport(device);
         ElanFlushOneAction(device);
-
-        /* every two seconds, re-read the settings at passive level so a
-         * change in the registry takes effect on its own
-         */
-        if (device->ConfigWorkItem != NULL && ++device->ConfigTicks >= 200)
-        {
-            device->ConfigTicks = 0;
-            IoQueueWorkItem(device->ConfigWorkItem, ElanConfigWorker,
-                            DelayedWorkQueue, device);
-        }
         KeSetTimer(&device->PollTimer,
                    RtlConvertLongToLargeInteger(-10 * 1000 * 10),   /* 10 ms */
                    &device->PollDpc);
@@ -2274,11 +2352,7 @@ ElanBringUp(
     Device->Sensitivity = 50;
     ElanRefreshSettings(Device, FALSE);
 
-    Device->ConfigWorkItem = IoAllocateWorkItem(Device->Self);
-    if (Device->ConfigWorkItem == NULL)
-    {
-        DbgPrint("ELAN1200: no work item, settings will need a restart\n");
-    }
+    ElanStartConfigThread(Device);
 
     DbgPrint("ELAN1200: --- M4: connect to the mouse class before anything else ---\n");
     ElanConnectMouseClass(Device);
@@ -2487,6 +2561,8 @@ ElanStopDevice(
 {
     Device->Started = FALSE;
 
+    ElanStopConfigThread(Device);
+
     if (Device->PollingMode)
     {
         /* Cancelling the timer does not wait for a DPC that is already
@@ -2494,15 +2570,15 @@ ElanStopDevice(
          * the controller has been unmapped, and that is very likely why
          * reloading the driver used to leave the pad needing a power cycle.
          */
+        /* A DPC that is already running re-arms the timer itself, so a
+         * single cancel is not enough: cancel, wait for what is running, and
+         * cancel again in case it put the timer back.
+         */
+        KeCancelTimer(&Device->PollTimer);
+        KeFlushQueuedDpcs();
         KeCancelTimer(&Device->PollTimer);
         KeFlushQueuedDpcs();
         Device->PollingMode = FALSE;
-
-        if (Device->ConfigWorkItem != NULL)
-        {
-            IoFreeWorkItem(Device->ConfigWorkItem);
-            Device->ConfigWorkItem = NULL;
-        }
     }
 
     if (Device->IrqConnected)

@@ -273,8 +273,9 @@ typedef struct _ELAN1200_DEVICE
     /* settings are re-read every couple of seconds from a passive worker, so
      * a change in the registry applies without stopping the driver
      */
-    ULONG               ConfigTicks;
-    PIO_WORKITEM        ConfigWorkItem;
+    KEVENT              ConfigEvent;
+    PKTHREAD            ConfigThread;
+    BOOLEAN             ConfigStop;
     volatile LONG       ConfigReads;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
