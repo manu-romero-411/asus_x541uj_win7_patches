@@ -703,10 +703,15 @@ ElanConnectMouseClass(
     KeInitializeEvent(&event, NotificationEvent, FALSE);
     RtlZeroMemory(&connect, sizeof(connect));
 
+    /* The seventh argument picks the major function: TRUE sends the request
+     * as IRP_MJ_INTERNAL_DEVICE_CONTROL, which is the only door an
+     * IOCTL_INTERNAL_* is ever accepted at. With FALSE mouclass answered
+     * STATUS_INVALID_DEVICE_REQUEST (0xc0000010) without reading anything.
+     */
     irp = IoBuildDeviceIoControlRequest(IOCTL_INTERNAL_MOUSE_CONNECT, target,
                                         &connect, sizeof(connect),
                                         &connect, sizeof(connect),
-                                        FALSE, &event, &iosb);
+                                        TRUE, &event, &iosb);
     if (irp == NULL)
     {
         DbgPrint("ELAN1200: mouse connect IRP failed to build\n");
@@ -725,11 +730,14 @@ ElanConnectMouseClass(
         status = iosb.Status;
     }
 
+    /* IRPs from IoBuildDeviceIoControlRequest belong to whoever built them. */
+    IoFreeIrp(irp);
+
     ObDereferenceObject(fileObject);
 
     if (!NT_SUCCESS(status) || connect.ClassService == NULL)
     {
-        DbgPrint("ELAN1200: mouse connect -> 0x%08lx, service %p\n",
+        DbgPrint("ELAN1200: mouse connect FAILED 0x%08lx, service %p\n",
                  status, connect.ClassService);
         return NT_SUCCESS(status) ? STATUS_INVALID_DEVICE_STATE : status;
     }
@@ -923,6 +931,16 @@ ElanReadInputReport(
     RtlCopyMemory(Device->LastReport, buffer, sizeof(buffer));
 
     InterlockedIncrement(&Device->ReportCount);
+
+    /* Every three hundred reports, one line. Without it a silent loop and a
+     * loop that is injecting look exactly the same in a log.
+     */
+    if ((Device->ReportCount % 300) == 0)
+    {
+        DbgPrint("ELAN1200: loop reports=%ld touch=%ld injected=%ld clicks=%ld finger=%ld\n",
+                 Device->ReportCount, Device->TouchReports, Device->Injected,
+                 Device->Clicks, (LONG)Device->FingerDown);
+    }
 
     if (Device->ReportCount <= 40 ||
         (Device->ReportCount % 100) == 0 ||
@@ -1261,30 +1279,28 @@ ElanBringUp(
             ElanProbeBurst(Device, 150, 20, "stage 4 after sleep");
         }
 
-        if (Device->TouchReports != 0)
+        if (Device->TouchReports == 0)
         {
-            DbgPrint("ELAN1200: --- v29: touchpad live, the poll loop takes over ---\n");
-            DbgPrint("ELAN1200: --- verdict: %ld touch reports, %ld injected, %ld clicks ---\n",
-                     Device->TouchReports, Device->Injected, Device->Clicks);
-            return STATUS_SUCCESS;
+            DbgPrint("ELAN1200: --- v27 stage 5: back to mouse, leave it usable ---\n");
+            mode[0] = 0x00;
+            mode[1] = 0x00;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x03 = 00 00) -> 0x%08lx\n", status);
+            ElanDelayMs(60);
+            switches[0] = 0x00;
+            switches[1] = 0x00;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x05 = 00 00) -> 0x%08lx\n", status);
+            ElanDelayMs(80);
+            ElanProbeBurst(Device, 40, 20, "stage 5 back to mouse");
         }
-
-        DbgPrint("ELAN1200: --- v27 stage 5: back to mouse, leave it usable ---\n");
-        mode[0] = 0x00;
-        mode[1] = 0x00;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x03 = 00 00) -> 0x%08lx\n", status);
-        ElanDelayMs(60);
-        switches[0] = 0x00;
-        switches[1] = 0x00;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x05 = 00 00) -> 0x%08lx\n", status);
-        ElanDelayMs(80);
-        ElanProbeBurst(Device, 40, 20, "stage 5 back to mouse");
+        else
+        {
+            DbgPrint("ELAN1200: --- v29: touchpad live, the pad stays in touchpad mode ---\n");
+        }
 
         DbgPrint("ELAN1200: --- verdict: %ld touch reports, %ld injected, %ld clicks ---\n",
                  Device->TouchReports, Device->Injected, Device->Clicks);
-        return STATUS_SUCCESS;
     }
 
     /* --- M3: interrupt, or the polling fallback ---
