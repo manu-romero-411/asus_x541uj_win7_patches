@@ -224,12 +224,30 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             MouseConnected;
     ULONG               ClassServiceRva;
     volatile LONG       Injected;
+    volatile LONG       WheelNotches;
+    volatile LONG       RightClicks;
     volatile LONG       Clicks;
     LONG                TouchX;
     LONG                TouchY;
     LONG                TouchMoved;
     ULONG               TouchDownMs;
     BOOLEAN             FingerDown;
+    UCHAR               LastButtons;
+
+    /* Two contacts are reported as two separate frames, one per contact id,
+     * so a gesture needs both of them tracked at once.
+     */
+    LONG                ContactsX[2];
+    LONG                ContactsY[2];
+    BOOLEAN             ContactsTip[2];
+    BOOLEAN             ContactsSeen[2];
+    ULONG               ContactsMs[2];
+    BOOLEAN             TwoFinger;
+    ULONG               TwoFingerStartMs;
+    LONG                TwoFingerMoved;
+    LONG                ScrollAccum;
+    LONG                LastAverageX;
+    LONG                LastAverageY;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */
@@ -300,6 +318,15 @@ ElanI2cTransfer(
     _In_ ULONG TxLen,
     _Out_writes_bytes_opt_(RxLen) PUCHAR RxBuffer,
     _In_ ULONG RxLen
+    );
+
+VOID
+ElanInjectMouseEx(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY,
+    USHORT Buttons,
+    LONG Extra
     );
 
 VOID

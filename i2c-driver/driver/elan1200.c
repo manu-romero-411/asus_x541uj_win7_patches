@@ -1425,12 +1425,15 @@ ElanConnectMouseClass(
     return STATUS_SUCCESS;
 }
 
+#define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
+
 VOID
-ElanInjectMouse(
+ElanInjectMouseEx(
     _Inout_ PELAN1200_DEVICE Device,
     LONG DeltaX,
     LONG DeltaY,
-    USHORT Buttons
+    USHORT Buttons,
+    LONG Extra
     )
 {
     MOUSE_INPUT_DATA data;
@@ -1447,6 +1450,7 @@ ElanInjectMouse(
     data.UnitId = 0;
     data.Flags = MOUSE_MOVE_RELATIVE;
     data.ButtonFlags = Buttons;
+    data.ButtonData = (ULONG)Extra;      /* wheel delta lives here */
     data.LastX = DeltaX;
     data.LastY = DeltaY;
 
@@ -1463,10 +1467,62 @@ ElanInjectMouse(
     }
 }
 
-/* Turns a touch report into pointer movement. Tap and move use the same path:
- * a short touch that barely moved is a click, and while the finger is down
- * movements are relative so the pad behaves like a touchpad and not like a
- * screen.
+VOID
+ElanInjectMouse(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY,
+    USHORT Buttons
+    )
+{
+    ElanInjectMouseEx(Device, DeltaX, DeltaY, Buttons, 0);
+}
+
+/* buffer[11] is the Button usage of the touchpad report. It sat at zero in
+ * every frame captured so far, which is exactly what a byte that is waiting
+ * for a physical click looks like.
+ */
+static VOID
+ElanHandleButtons(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ UCHAR Buttons
+    )
+{
+    UCHAR previous = Device->LastButtons;
+
+    if (Buttons == previous)
+    {
+        return;
+    }
+
+    DbgPrint("ELAN1200: physical buttons 0x%02x -> 0x%02x\n", previous, Buttons);
+
+    if ((Buttons & 0x01) && !(previous & 0x01))
+    {
+        ElanInjectMouseEx(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+    }
+    if (!(Buttons & 0x01) && (previous & 0x01))
+    {
+        ElanInjectMouseEx(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+    }
+    if ((Buttons & 0x02) && !(previous & 0x02))
+    {
+        ElanInjectMouseEx(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN, 0);
+    }
+    if (!(Buttons & 0x02) && (previous & 0x02))
+    {
+        ElanInjectMouseEx(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP, 0);
+    }
+
+    Device->LastButtons = Buttons;
+}
+
+/* Turns the touch reports into pointer movement, scrolling and clicks.
+ *
+ * The pad sends one frame per contact, each with its own contact id in the
+ * top nibble of the flags byte, so one finger and two fingers look the same
+ * in any single frame. A gesture therefore only exists as the state of both
+ * contacts seen together.
  */
 static VOID
 ElanHandleTouch(
@@ -1481,64 +1537,148 @@ ElanHandleTouch(
     ULONG now;
     LONG dx;
     LONG dy;
+    LONG ax;
+    LONG ay;
+    BOOLEAN both;
 
-    if (contact != 0)
+    if (contact > 1)
     {
-        return;         /* second finger: left for the scrolling round */
+        return;         /* a third finger changes nothing here */
     }
 
     now = (ULONG)(KeQueryInterruptTime() / 10000);   /* milliseconds */
 
-    if (tip)
+    Device->ContactsX[contact] = X;
+    Device->ContactsY[contact] = Y;
+    Device->ContactsTip[contact] = tip;
+    Device->ContactsMs[contact] = now;
+    Device->ContactsSeen[contact] = TRUE;
+
+    both = (BOOLEAN)(Device->ContactsSeen[0] && Device->ContactsSeen[1] &&
+                     Device->ContactsTip[0] && Device->ContactsTip[1] &&
+                     (now - Device->ContactsMs[0]) < 120 &&
+                     (now - Device->ContactsMs[1]) < 120);
+
+    if (both)
     {
-        if (!Device->FingerDown)
-        {
-            Device->FingerDown = TRUE;
-            Device->TouchDownMs = now;
-            Device->TouchMoved = 0;
-            Device->TouchX = X;
-            Device->TouchY = Y;
-            return;
-        }
-
-        dx = X - Device->TouchX;
-        dy = Y - Device->TouchY;
-        Device->TouchX = X;
-        Device->TouchY = Y;
-
-        if (dx == 0 && dy == 0)
-        {
-            return;
-        }
-
-        Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-
-        /* One pad unit is about a third of a millimetre, so a straight move
-         * needs scaling down to feel like a pointer, and every report is
-         * clamped because the class queue takes signed bytes.
+        /* A single finger tap must never fire while a two finger gesture is
+         * running, so the single finger state is dropped on entry.
          */
-        dx = (dx * 3) / 4;
-        dy = (dy * 3) / 4;
-        if (dx > 60)  dx = 60;
-        if (dx < -60) dx = -60;
-        if (dy > 60)  dy = 60;
-        if (dy < -60) dy = -60;
+        Device->FingerDown = FALSE;
 
-        ElanInjectMouse(Device, dx, dy, 0);
+        if (!Device->TwoFinger)
+        {
+            Device->TwoFinger = TRUE;
+            Device->TwoFingerStartMs = now;
+            Device->TwoFingerMoved = 0;
+            Device->ScrollAccum = 0;
+            Device->LastAverageX = (Device->ContactsX[0] + Device->ContactsX[1]) / 2;
+            Device->LastAverageY = (Device->ContactsY[0] + Device->ContactsY[1]) / 2;
+            return;
+        }
+
+        ax = (Device->ContactsX[0] + Device->ContactsX[1]) / 2;
+        ay = (Device->ContactsY[0] + Device->ContactsY[1]) / 2;
+        dx = ax - Device->LastAverageX;
+        dy = ay - Device->LastAverageY;
+        Device->LastAverageX = ax;
+        Device->LastAverageY = ay;
+
+        Device->TwoFingerMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+
+        /* Vertical wins unless the fingers are clearly going sideways. */
+        if ((dy < 0 ? -dy : dy) >= (dx < 0 ? -dx : dx))
+        {
+            Device->ScrollAccum -= dy;      /* finger up scrolls up */
+
+            while (Device->ScrollAccum >= ELAN_SCROLL_NOTCH)
+            {
+                ElanInjectMouseEx(Device, 0, 0, MOUSE_WHEEL, 120);
+                Device->ScrollAccum -= ELAN_SCROLL_NOTCH;
+                InterlockedIncrement(&Device->WheelNotches);
+            }
+            while (Device->ScrollAccum <= -ELAN_SCROLL_NOTCH)
+            {
+                ElanInjectMouseEx(Device, 0, 0, MOUSE_WHEEL, -120);
+                Device->ScrollAccum += ELAN_SCROLL_NOTCH;
+                InterlockedIncrement(&Device->WheelNotches);
+            }
+        }
+        else
+        {
+            Device->ScrollAccum = 0;
+        }
         return;
     }
 
-    if (Device->FingerDown)
+    if (!tip)
     {
-        Device->FingerDown = FALSE;
-
-        if ((now - Device->TouchDownMs) < 250 && Device->TouchMoved < 40)
+        if (Device->TwoFinger && !Device->ContactsTip[0] && !Device->ContactsTip[1])
         {
-            ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN);
-            ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_UP);
-            InterlockedIncrement(&Device->Clicks);
+            ULONG duration = now - Device->TwoFingerStartMs;
+
+            Device->TwoFinger = FALSE;
+
+            if (duration < 250 && Device->TwoFingerMoved < 60)
+            {
+                ElanInjectMouse(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN);
+                ElanInjectMouse(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP);
+                InterlockedIncrement(&Device->RightClicks);
+            }
         }
+
+        if (Device->FingerDown)
+        {
+            Device->FingerDown = FALSE;
+
+            if ((now - Device->TouchDownMs) < 250 && Device->TouchMoved < 40)
+            {
+                ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN);
+                ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_UP);
+                InterlockedIncrement(&Device->Clicks);
+            }
+        }
+        return;
     }
+
+    if (Device->TwoFinger)
+    {
+        return;         /* one finger left over from a gesture: not a move */
+    }
+
+    if (!Device->FingerDown)
+    {
+        Device->FingerDown = TRUE;
+        Device->TouchDownMs = now;
+        Device->TouchMoved = 0;
+        Device->TouchX = X;
+        Device->TouchY = Y;
+        return;
+    }
+
+    dx = X - Device->TouchX;
+    dy = Y - Device->TouchY;
+    Device->TouchX = X;
+    Device->TouchY = Y;
+
+    if (dx == 0 && dy == 0)
+    {
+        return;
+    }
+
+    Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+
+    /* One pad unit is about a third of a millimetre. v36 used three quarters
+     * and felt nervous, so half now, and a tighter clamp per report.
+     */
+    dx = dx / 2;
+    dy = dy / 2;
+    if (dx > 48)  dx = 48;
+    if (dx < -48) dx = -48;
+    if (dy > 48)  dy = 48;
+    if (dy < -48) dy = -48;
+
+    ElanInjectMouse(Device, dx, dy, 0);
 }
 
 /* Read one input report. This is also what deasserts the level-triggered
@@ -1612,6 +1752,7 @@ ElanReadInputReport(
         {
             InterlockedIncrement(&Device->MouseReports);
         }
+        ElanHandleButtons(Device, buffer[11]);
         ElanHandleTouch(Device, buffer[3], x, y);
     }
 
@@ -1624,9 +1765,11 @@ ElanReadInputReport(
      */
     if ((Device->ReportCount % 300) == 0)
     {
-        DbgPrint("ELAN1200: loop reports=%ld touch=%ld injected=%ld clicks=%ld finger=%ld\n",
+        DbgPrint("ELAN1200: loop reports=%ld touch=%ld injected=%ld clicks=%ld"
+                 " wheel=%ld rclick=%ld buttons=0x%02x finger=%ld\n",
                  Device->ReportCount, Device->TouchReports, Device->Injected,
-                 Device->Clicks, (LONG)Device->FingerDown);
+                 Device->Clicks, Device->WheelNotches, Device->RightClicks,
+                 Device->LastButtons, (LONG)Device->FingerDown);
     }
 
     if (Device->ReportCount <= 40 ||
