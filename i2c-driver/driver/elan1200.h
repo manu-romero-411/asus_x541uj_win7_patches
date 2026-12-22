@@ -22,6 +22,15 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
+/* A production build carries no diagnostics at all: with ELAN_QUIET every
+ * DbgPrint disappears at compile time, and with it the hundred and eighty
+ * format strings that otherwise sit in the binary for anyone to read. The
+ * debug build is the same source without the define.
+ */
+#ifdef ELAN_QUIET
+#define DbgPrint(...) do { } while (0)
+#endif
+
 /* --- SAL compatibility -------------------------------------------------
  * WDK 7.1 (and VS2008's sal.h) only ship SAL 1.0: __in / __out / __inout.
  * The _In_ / _Inout_ spellings arrive with WDK 8 + VS2012. Define the newer
@@ -323,6 +332,7 @@ typedef struct _ELAN1200_DEVICE
     ULONG               PalmBreak;          /* and how far a finger must move to end it */
     ULONG               PalmMs;
     LONG                PalmMove;
+    LONG                DragTravel;          /* how far the grab has travelled */
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;
     LONG                TapAccX;            /* pointer travel during a tap */

@@ -1811,7 +1811,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v51"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v52"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2352,7 +2352,7 @@ ElanDumpFrame(
  * still turned into a drag. The original Asus driver asks 1.5 mm and 450 ms,
  * and both are registry values now.
  */
-#define ELAN_DRAG_START_MOVE    46
+#define ELAN_DRAG_START_MOVE    110     /* 3.5 mm: a soft click slides 1,5 */
 #define ELAN_DRAG_WINDOW_MS     450
 
 /* TRUE while somebody is typing: the pad is ignored for a moment after the
@@ -2843,6 +2843,8 @@ ElanHandleTouch(
 
             if (dx != 0 || dy != 0)
             {
+                Device->DragTravel += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+
                 /* v51: pressing the button makes the finger flatten and the
                  * pad reports a few tens of units of travel that nobody asked
                  * for. The log 31 measures it: 38 units at the 90th percentile
@@ -2879,7 +2881,9 @@ ElanHandleTouch(
         {
             Device->Dragging = FALSE;
             Device->DragFingerSeen = FALSE;
-            DbgPrint("ELAN1200: grab released\n");
+            DbgPrint("ELAN1200: grab released after %ld units of travel\n",
+                     Device->DragTravel);
+            Device->DragTravel = 0;
             ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
         }
         return;
@@ -3015,7 +3019,13 @@ ElanHandleTouch(
             DbgPrint("ELAN1200: second tap lifted after %lu ms -> double click\n",
                      now - Device->CandidateMs);
             Device->DragCandidate = FALSE;
-            Device->LastTapMs = now;
+
+            /* v52: and the chain stops here. Leaving the time set made the
+             * very next tap a new grab candidate, so three quick clicks in
+             * the same place ended in a drag: the log 32 has one 88 ms after
+             * a double click.
+             */
+            Device->LastTapMs = 0;
 
             if (Device->PendingTap)
             {
@@ -3170,6 +3180,7 @@ ElanHandleTouch(
             Device->DragCandidate = FALSE;
             Device->Dragging = TRUE;
             Device->DragFingerSeen = TRUE;
+            Device->DragTravel = 0;
             Device->LastTapMs = 0;
             Device->PendingTap = FALSE;     /* the grab wins over the click */
             ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
@@ -3583,7 +3594,7 @@ ElanBringUp(
     Device->TapHoldMs = 150;        /* the click is held back this long */
     Device->TapMinMs = 45;
     Device->TapMaxMs = 320;
-    Device->TapMaxMove = 35;
+    Device->TapMaxMove = 55;
     Device->TypingGuardMs = 200;    /* pad asleep right after a keypress */
     Device->InertiaOn = 1;
 

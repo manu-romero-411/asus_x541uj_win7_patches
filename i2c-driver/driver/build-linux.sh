@@ -88,6 +88,12 @@ CFLAGS=(
     -D_AMD64_ -DAMD64 -D_WIN64 -D_M_AMD64=100 -D_WIN32 -D_NT_TARGET_VERSION=0x0601
     -I "$WDK_INC" -I "$here"
 )
+# ELAN_QUIET turns every DbgPrint into nothing (see elan1200.h). The release
+# build is the same source with EXTRA_CFLAGS=-DELAN_QUIET.
+if [[ -n "${EXTRA_CFLAGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    CFLAGS+=(${EXTRA_CFLAGS})
+fi
 
 echo "[cc] elan1200.c"
 "$ZIG" clang "${CFLAGS[@]}" -c -o elan1200.obj "$here/elan1200.c"
