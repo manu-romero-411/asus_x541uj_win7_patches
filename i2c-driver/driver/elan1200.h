@@ -248,6 +248,18 @@ typedef struct _ELAN1200_DEVICE
     LONG                ScrollAccum;
     LONG                LastAverageX;
     LONG                LastAverageY;
+
+    /* Buttons and wheel go out one per poll tick, 10 ms apart. Explorer
+     * ignores a press and a release that arrive in the same instant, and two
+     * wheel notches in one batch read as one.
+     */
+    LONG                ActionDx[8];
+    LONG                ActionDy[8];
+    USHORT              ActionButtons[8];
+    LONG                ActionData[8];
+    ULONG               ActionCount;
+    ULONG               Sensitivity;
+    UCHAR               HeldButtons;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */

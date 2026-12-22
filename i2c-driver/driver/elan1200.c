@@ -1427,6 +1427,88 @@ ElanConnectMouseClass(
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
 
+/* --- output queue ---------------------------------------------------------
+ * v37 sent a click as down and up in the same call, and a scroll as several
+ * notches in the same call. Firefox and Task Manager take that; Explorer
+ * does not, because it needs to see a press, breathe, and see a release.
+ * One queued action leaves per poll tick.
+ */
+static VOID
+ElanQueueAction(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY,
+    USHORT Buttons,
+    LONG Extra
+    )
+{
+    if (Device->ActionCount >= 8)
+    {
+        return;         /* drop rather than flood a class queue */
+    }
+
+    Device->ActionDx[Device->ActionCount] = DeltaX;
+    Device->ActionDy[Device->ActionCount] = DeltaY;
+    Device->ActionButtons[Device->ActionCount] = Buttons;
+    Device->ActionData[Device->ActionCount] = Extra;
+    Device->ActionCount++;
+}
+
+static VOID
+ElanFlushOneAction(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG i;
+
+    if (Device->ActionCount == 0)
+    {
+        return;
+    }
+
+    ElanInjectMouseEx(Device, Device->ActionDx[0], Device->ActionDy[0],
+                      Device->ActionButtons[0], Device->ActionData[0]);
+
+    for (i = 1; i < Device->ActionCount; i++)
+    {
+        Device->ActionDx[i - 1] = Device->ActionDx[i];
+        Device->ActionDy[i - 1] = Device->ActionDy[i];
+        Device->ActionButtons[i - 1] = Device->ActionButtons[i];
+        Device->ActionData[i - 1] = Device->ActionData[i];
+    }
+    Device->ActionCount--;
+}
+
+/* Pointer gain, in percent, read from
+ * HKLM\SYSTEM\CurrentControlSet\Services\elan1200\Parameters\Sensitivity
+ * so it can be tuned without rebuilding the driver.
+ */
+static ULONG
+ElanReadSensitivity(VOID)
+{
+    ULONG value = 50;
+    RTL_QUERY_REGISTRY_TABLE table[2];
+    NTSTATUS status;
+
+    RtlZeroMemory(table, sizeof(table));
+    table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    table[0].Name = L"Sensitivity";
+    table[0].EntryContext = &value;
+    table[0].DefaultType = REG_DWORD;
+    table[0].DefaultData = &value;
+    table[0].DefaultLength = sizeof(ULONG);
+
+    status = RtlQueryRegistryValues(RTL_REGISTRY_SERVICES,
+                                    L"elan1200\\Parameters",
+                                    table, NULL, NULL);
+    if (!NT_SUCCESS(status) || value < 5 || value > 400)
+    {
+        value = 50;
+    }
+    DbgPrint("ELAN1200: sensitivity %lu percent\n", value);
+    return value;
+}
+
 VOID
 ElanInjectMouseEx(
     _Inout_ PELAN1200_DEVICE Device,
@@ -1488,33 +1570,49 @@ ElanHandleButtons(
     _In_ UCHAR Buttons
     )
 {
-    UCHAR previous = Device->LastButtons;
+    BOOLEAN pressed = (BOOLEAN)((Buttons & 0x01) != 0);
+    BOOLEAN right = (BOOLEAN)((Buttons & 0x02) != 0);
+    BOOLEAN wasPressed = (BOOLEAN)((Device->HeldButtons & 0x01) != 0);
+    BOOLEAN wasRight = (BOOLEAN)((Device->HeldButtons & 0x02) != 0);
 
-    if (Buttons == previous)
+    if (Buttons == Device->HeldButtons)
     {
         return;
     }
 
-    DbgPrint("ELAN1200: physical buttons 0x%02x -> 0x%02x\n", previous, Buttons);
+    DbgPrint("ELAN1200: physical buttons 0x%02x -> 0x%02x\n",
+             Device->HeldButtons, Buttons);
 
-    if ((Buttons & 0x01) && !(previous & 0x01))
+    /* v37 read this byte as one bit per button and got the right click wrong.
+     * The log settled it: a right click shows 0x03, not 0x02. Bit 0 says
+     * "a button is down" and bit 1 says "the one on the right".
+     */
+    if (pressed && !wasPressed)
     {
-        ElanInjectMouseEx(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+        ElanQueueAction(Device, 0, 0,
+                        right ? MOUSE_RIGHT_BUTTON_DOWN : MOUSE_LEFT_BUTTON_DOWN, 0);
     }
-    if (!(Buttons & 0x01) && (previous & 0x01))
+    else if (!pressed && wasPressed)
     {
-        ElanInjectMouseEx(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+        ElanQueueAction(Device, 0, 0,
+                        right ? MOUSE_RIGHT_BUTTON_UP : MOUSE_LEFT_BUTTON_UP, 0);
     }
-    if ((Buttons & 0x02) && !(previous & 0x02))
+    else if (pressed && wasPressed && right != wasRight)
     {
-        ElanInjectMouseEx(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN, 0);
-    }
-    if (!(Buttons & 0x02) && (previous & 0x02))
-    {
-        ElanInjectMouseEx(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP, 0);
+        /* dragged from one side of the pad to the other while held */
+        if (wasRight)
+        {
+            ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP, 0);
+            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+        }
+        else
+        {
+            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+            ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN, 0);
+        }
     }
 
-    Device->LastButtons = Buttons;
+    Device->HeldButtons = Buttons;
 }
 
 /* Turns the touch reports into pointer movement, scrolling and clicks.
@@ -1593,13 +1691,13 @@ ElanHandleTouch(
 
             while (Device->ScrollAccum >= ELAN_SCROLL_NOTCH)
             {
-                ElanInjectMouseEx(Device, 0, 0, MOUSE_WHEEL, 120);
+                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL, 120);
                 Device->ScrollAccum -= ELAN_SCROLL_NOTCH;
                 InterlockedIncrement(&Device->WheelNotches);
             }
             while (Device->ScrollAccum <= -ELAN_SCROLL_NOTCH)
             {
-                ElanInjectMouseEx(Device, 0, 0, MOUSE_WHEEL, -120);
+                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL, -120);
                 Device->ScrollAccum += ELAN_SCROLL_NOTCH;
                 InterlockedIncrement(&Device->WheelNotches);
             }
@@ -1621,8 +1719,8 @@ ElanHandleTouch(
 
             if (duration < 250 && Device->TwoFingerMoved < 60)
             {
-                ElanInjectMouse(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN);
-                ElanInjectMouse(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP);
+                ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN, 0);
+                ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP, 0);
                 InterlockedIncrement(&Device->RightClicks);
             }
         }
@@ -1633,8 +1731,8 @@ ElanHandleTouch(
 
             if ((now - Device->TouchDownMs) < 250 && Device->TouchMoved < 40)
             {
-                ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN);
-                ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_UP);
+                ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+                ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
                 InterlockedIncrement(&Device->Clicks);
             }
         }
@@ -1671,8 +1769,8 @@ ElanHandleTouch(
     /* One pad unit is about a third of a millimetre. v36 used three quarters
      * and felt nervous, so half now, and a tighter clamp per report.
      */
-    dx = dx / 2;
-    dy = dy / 2;
+    dx = (dx * (LONG)Device->Sensitivity) / 100;
+    dy = (dy * (LONG)Device->Sensitivity) / 100;
     if (dx > 48)  dx = 48;
     if (dx < -48) dx = -48;
     if (dy > 48)  dy = 48;
@@ -1805,6 +1903,7 @@ ElanPollDpc(
     if (device->Started)
     {
         ElanReadInputReport(device);
+        ElanFlushOneAction(device);
         KeSetTimer(&device->PollTimer,
                    RtlConvertLongToLargeInteger(-10 * 1000 * 10),   /* 10 ms */
                    &device->PollDpc);
@@ -1995,6 +2094,8 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
+    Device->Sensitivity = ElanReadSensitivity();
+
     DbgPrint("ELAN1200: --- M4: connect to the mouse class before anything else ---\n");
     ElanConnectMouseClass(Device);
 
@@ -2020,6 +2121,7 @@ ElanBringUp(
         UCHAR switches[2];
         UCHAR buttonType[2];
         BOOLEAN healthy;
+        BOOLEAN alreadyTouchpad;
 
         Device->TouchReports = 0;
         Device->MouseReports = 0;
@@ -2040,7 +2142,13 @@ ElanBringUp(
         ElanDelayMs(100);
         ElanProbeBurst(Device, 30, 20, "gate");
 
-        healthy = (BOOLEAN)(Device->MouseReports != 0);
+        /* v38: a touch report is life too. Until now only mouse reports
+         * counted, so a pad left in touchpad mode by the previous run looked
+         * dead, the driver refused to start, and reloading it needed a full
+         * power cycle. That is the whole reason for the power off ritual.
+         */
+        alreadyTouchpad = (BOOLEAN)(Device->TouchReports != 0);
+        healthy = (BOOLEAN)(Device->MouseReports != 0 || Device->TouchReports != 0);
 
         if (!healthy)
         {
@@ -2054,6 +2162,13 @@ ElanBringUp(
             return STATUS_SUCCESS;
         }
 
+        if (alreadyTouchpad)
+        {
+            DbgPrint("ELAN1200: --- v38: pad already in touchpad mode,"
+                     " nothing written, resuming ---\n");
+        }
+        else
+        {
         DbgPrint("ELAN1200: --- v29 stage 1: configure, then hand it to the loop ---\n");
         switches[0] = 0x03;
         switches[1] = 0x00;
@@ -2127,6 +2242,8 @@ ElanBringUp(
         else
         {
             DbgPrint("ELAN1200: --- v29: touchpad live, the pad stays in touchpad mode ---\n");
+        }
+
         }
 
         DbgPrint("ELAN1200: --- verdict: %ld touch reports, %ld injected, %ld clicks ---\n",
