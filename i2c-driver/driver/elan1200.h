@@ -267,7 +267,15 @@ typedef struct _ELAN1200_DEVICE
      */
     ULONG               LastTapMs;
     BOOLEAN             Dragging;
+    BOOLEAN             DragFingerSeen;
     ULONG               ButtonFrameDumps;
+
+    /* settings are re-read every couple of seconds from a passive worker, so
+     * a change in the registry applies without stopping the driver
+     */
+    ULONG               ConfigTicks;
+    PIO_WORKITEM        ConfigWorkItem;
+    volatile LONG       ConfigReads;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */

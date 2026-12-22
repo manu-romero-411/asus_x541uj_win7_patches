@@ -1483,12 +1483,17 @@ ElanFlushOneAction(
  * HKLM\SYSTEM\CurrentControlSet\Services\elan1200\Parameters\Sensitivity
  * so it can be tuned without rebuilding the driver.
  */
-static ULONG
-ElanReadSensitivity(VOID)
+/* Reads both settings. Called from a passive worker, never from the DPC:
+ * registry access is not allowed at DISPATCH_LEVEL.
+ */
+static VOID
+ElanRefreshSettings(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ BOOLEAN Announce
+    )
 {
-    ULONG value = 50;
+    ULONG value = Device->Sensitivity;
     RTL_QUERY_REGISTRY_TABLE table[2];
-    NTSTATUS status;
 
     RtlZeroMemory(table, sizeof(table));
     table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
@@ -1498,27 +1503,20 @@ ElanReadSensitivity(VOID)
     table[0].DefaultData = &value;
     table[0].DefaultLength = sizeof(ULONG);
 
-    status = RtlQueryRegistryValues(RTL_REGISTRY_SERVICES,
-                                    L"elan1200\\Parameters",
-                                    table, NULL, NULL);
-    if (!NT_SUCCESS(status) || value < 5 || value > 400)
+    if (NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_SERVICES,
+                                          L"elan1200\\Parameters",
+                                          table, NULL, NULL)) &&
+        value >= 5 && value <= 400)
     {
-        value = 50;
+        if (value != Device->Sensitivity && Announce)
+        {
+            DbgPrint("ELAN1200: sensitivity %lu -> %lu percent\n",
+                     Device->Sensitivity, value);
+        }
+        Device->Sensitivity = value;
     }
-    DbgPrint("ELAN1200: sensitivity %lu percent\n", value);
-    return value;
-}
 
-/* Natural scrolling: the content follows the fingers, so a finger moving up
- * pushes the page up, which is a wheel notch downwards. Windows calls that
- * inverted, everybody else calls it natural; it is 1 by default here.
- */
-static ULONG
-ElanReadNaturalScroll(VOID)
-{
-    ULONG value = 1;
-    RTL_QUERY_REGISTRY_TABLE table[2];
-
+    value = Device->NaturalScroll;
     RtlZeroMemory(table, sizeof(table));
     table[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
     table[0].Name = L"NaturalScroll";
@@ -1527,13 +1525,44 @@ ElanReadNaturalScroll(VOID)
     table[0].DefaultData = &value;
     table[0].DefaultLength = sizeof(ULONG);
 
-    RtlQueryRegistryValues(RTL_REGISTRY_SERVICES, L"elan1200\\Parameters",
-                           table, NULL, NULL);
-    value = (value != 0);
-    DbgPrint("ELAN1200: natural scrolling %s\n", value ? "on" : "off");
-    return value;
+    if (NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_SERVICES,
+                                          L"elan1200\\Parameters",
+                                          table, NULL, NULL)))
+    {
+        ULONG natural = (value != 0);
+
+        if (natural != Device->NaturalScroll && Announce)
+        {
+            DbgPrint("ELAN1200: natural scrolling %s -> %s\n",
+                     Device->NaturalScroll ? "on" : "off",
+                     natural ? "on" : "off");
+        }
+        Device->NaturalScroll = natural;
+    }
+
+    InterlockedIncrement(&Device->ConfigReads);
 }
 
+static VOID
+ElanConfigWorker(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_opt_ PVOID Context
+    )
+{
+    PELAN1200_DEVICE device = (PELAN1200_DEVICE)Context;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if (device != NULL && device->Started)
+    {
+        ElanRefreshSettings(device, TRUE);
+    }
+}
+
+/* Natural scrolling: the content follows the fingers, so a finger moving up
+ * pushes the page up, which is a wheel notch downwards. Windows calls that
+ * inverted, everybody else calls it natural; it is 1 by default here.
+ */
 VOID
 ElanInjectMouseEx(
     _Inout_ PELAN1200_DEVICE Device,
@@ -1677,6 +1706,32 @@ ElanHandleButtons(
  * in any single frame. A gesture therefore only exists as the state of both
  * contacts seen together.
  */
+/* Applies the gain and the per report clamp, then moves the pointer. */
+static VOID
+ElanMovePointer(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY
+    )
+{
+    DeltaX = (DeltaX * (LONG)Device->Sensitivity) / 100;
+    DeltaY = (DeltaY * (LONG)Device->Sensitivity) / 100;
+
+    if (DeltaX > 48)  DeltaX = 48;
+    if (DeltaX < -48) DeltaX = -48;
+    if (DeltaY > 48)  DeltaY = 48;
+    if (DeltaY < -48) DeltaY = -48;
+
+    ElanInjectMouse(Device, DeltaX, DeltaY, 0);
+}
+
+/* Turns the touch reports into pointer movement, scrolling and clicks.
+ *
+ * The pad sends one frame per contact, each with its own contact id in the
+ * top nibble of the flags byte, so one finger and two fingers look the same
+ * in any single frame. A gesture therefore only exists as the state of both
+ * contacts seen together.
+ */
 static VOID
 ElanHandleTouch(
     _Inout_ PELAN1200_DEVICE Device,
@@ -1692,6 +1747,10 @@ ElanHandleTouch(
     LONG dy;
     LONG ax;
     LONG ay;
+    LONG prevX;
+    LONG prevY;
+    BOOLEAN hadContact;
+    BOOLEAN buttonsHeld;
     BOOLEAN both;
 
     if (contact > 1)
@@ -1700,12 +1759,60 @@ ElanHandleTouch(
     }
 
     now = (ULONG)(KeQueryInterruptTime() / 10000);   /* milliseconds */
+    buttonsHeld = (BOOLEAN)(Device->HeldButtons != 0);
+
+    prevX = Device->ContactsX[contact];
+    prevY = Device->ContactsY[contact];
+    hadContact = (BOOLEAN)(Device->ContactsSeen[contact] &&
+                           Device->ContactsTip[contact]);
 
     Device->ContactsX[contact] = X;
     Device->ContactsY[contact] = Y;
     Device->ContactsTip[contact] = tip;
     Device->ContactsMs[contact] = now;
     Device->ContactsSeen[contact] = TRUE;
+
+    /* --- drag mode -------------------------------------------------------
+     * A button is down, either the physical one or the one the second quick
+     * tap left held. Gestures are off: no scrolling, no second click, and any
+     * finger on the pad moves the pointer while the button stays down. This
+     * is the "hold the click, drag with another finger" that a clickpad is
+     * supposed to do.
+     */
+    if (buttonsHeld || Device->Dragging)
+    {
+        Device->TwoFinger = FALSE;
+        Device->ScrollAccum = 0;
+        Device->FingerDown = FALSE;
+
+        if (Device->Dragging && tip)
+        {
+            Device->DragFingerSeen = TRUE;
+        }
+
+        if (tip && hadContact)
+        {
+            dx = X - prevX;
+            dy = Y - prevY;
+
+            if (dx != 0 || dy != 0)
+            {
+                ElanMovePointer(Device, dx, dy);
+            }
+        }
+
+        /* The drag ends when the finger that was dragging lifts, not when the
+         * pad is simply quiet between frames.
+         */
+        if (Device->Dragging && Device->DragFingerSeen && !tip &&
+            !Device->ContactsTip[0] && !Device->ContactsTip[1])
+        {
+            Device->Dragging = FALSE;
+            Device->DragFingerSeen = FALSE;
+            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+        }
+        return;
+    }
 
     both = (BOOLEAN)(Device->ContactsSeen[0] && Device->ContactsSeen[1] &&
                      Device->ContactsTip[0] && Device->ContactsTip[1] &&
@@ -1714,9 +1821,6 @@ ElanHandleTouch(
 
     if (both)
     {
-        /* A single finger tap must never fire while a two finger gesture is
-         * running, so the single finger state is dropped on entry.
-         */
         Device->FingerDown = FALSE;
 
         if (!Device->TwoFinger)
@@ -1739,10 +1843,9 @@ ElanHandleTouch(
 
         Device->TwoFingerMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
 
-        /* Vertical wins unless the fingers are clearly going sideways. */
         if ((dy < 0 ? -dy : dy) >= (dx < 0 ? -dx : dx))
         {
-            Device->ScrollAccum -= dy;      /* finger up scrolls up */
+            Device->ScrollAccum -= dy;      /* finger up, wheel the other way */
 
             while (Device->ScrollAccum >= ELAN_SCROLL_NOTCH)
             {
@@ -1768,8 +1871,6 @@ ElanHandleTouch(
 
     if (!tip)
     {
-        BOOLEAN wasDragging = Device->Dragging;
-
         if (Device->TwoFinger && !Device->ContactsTip[0] && !Device->ContactsTip[1])
         {
             ULONG duration = now - Device->TwoFingerStartMs;
@@ -1790,34 +1891,15 @@ ElanHandleTouch(
 
             if ((now - Device->TouchDownMs) < 250 && Device->TouchMoved < 40)
             {
-                if (Device->LastTapMs != 0 && (now - Device->LastTapMs) < 400)
-                {
-                    /* Second quick tap: leave the button held, and whatever
-                     * the next finger movement passes over gets dragged until
-                     * that finger lifts. That is tap and drag.
-                     */
-                    Device->Dragging = TRUE;
-                    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
-                }
-                else
-                {
-                    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
-                    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
-                    InterlockedIncrement(&Device->Clicks);
-                }
-
+                ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+                ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+                InterlockedIncrement(&Device->Clicks);
                 Device->LastTapMs = now;
             }
-        }
-
-        /* Only a finger that was already dragging drops the button when it
-         * lifts. The finger that started the drag has not touched the pad yet
-         * at the moment the drag begins.
-         */
-        if (wasDragging)
-        {
-            Device->Dragging = FALSE;
-            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+            else
+            {
+                Device->LastTapMs = 0;      /* that was a move, not a tap */
+            }
         }
         return;
     }
@@ -1829,6 +1911,18 @@ ElanHandleTouch(
 
     if (!Device->FingerDown)
     {
+        /* Second tap, and this one stays down: hold the left button and drag
+         * with this same finger until it lifts. No third touch needed.
+         */
+        if (Device->LastTapMs != 0 && (now - Device->LastTapMs) < 400)
+        {
+            Device->Dragging = TRUE;
+            Device->DragFingerSeen = TRUE;
+            Device->LastTapMs = 0;
+            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+            return;
+        }
+
         Device->FingerDown = TRUE;
         Device->TouchDownMs = now;
         Device->TouchMoved = 0;
@@ -1848,18 +1942,7 @@ ElanHandleTouch(
     }
 
     Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-
-    /* One pad unit is about a third of a millimetre. v36 used three quarters
-     * and felt nervous, so half now, and a tighter clamp per report.
-     */
-    dx = (dx * (LONG)Device->Sensitivity) / 100;
-    dy = (dy * (LONG)Device->Sensitivity) / 100;
-    if (dx > 48)  dx = 48;
-    if (dx < -48) dx = -48;
-    if (dy > 48)  dy = 48;
-    if (dy < -48) dy = -48;
-
-    ElanInjectMouse(Device, dx, dy, 0);
+    ElanMovePointer(Device, dx, dy);
 }
 
 /* Read one input report. This is also what deasserts the level-triggered
@@ -1987,6 +2070,16 @@ ElanPollDpc(
     {
         ElanReadInputReport(device);
         ElanFlushOneAction(device);
+
+        /* every two seconds, re-read the settings at passive level so a
+         * change in the registry takes effect on its own
+         */
+        if (device->ConfigWorkItem != NULL && ++device->ConfigTicks >= 200)
+        {
+            device->ConfigTicks = 0;
+            IoQueueWorkItem(device->ConfigWorkItem, ElanConfigWorker,
+                            DelayedWorkQueue, device);
+        }
         KeSetTimer(&device->PollTimer,
                    RtlConvertLongToLargeInteger(-10 * 1000 * 10),   /* 10 ms */
                    &device->PollDpc);
@@ -2177,8 +2270,15 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    Device->Sensitivity = ElanReadSensitivity();
-    Device->NaturalScroll = ElanReadNaturalScroll();
+    Device->NaturalScroll = 1;
+    Device->Sensitivity = 50;
+    ElanRefreshSettings(Device, FALSE);
+
+    Device->ConfigWorkItem = IoAllocateWorkItem(Device->Self);
+    if (Device->ConfigWorkItem == NULL)
+    {
+        DbgPrint("ELAN1200: no work item, settings will need a restart\n");
+    }
 
     DbgPrint("ELAN1200: --- M4: connect to the mouse class before anything else ---\n");
     ElanConnectMouseClass(Device);
@@ -2259,13 +2359,11 @@ ElanBringUp(
         if (!healthy)
         {
             DbgPrint("ELAN1200: ============================================\n");
-            DbgPrint("ELAN1200: PAD ATASCADO: ni un informe de raton en 30 lecturas\n");
-            DbgPrint("ELAN1200: APAGA EL EQUIPO (apagar, no reiniciar), espera\n");
-            DbgPrint("ELAN1200: unos segundos y enciende antes de repetir\n");
-            DbgPrint("ELAN1200: No se ha escrito NADA, el panel esta como estaba\n");
+            DbgPrint("ELAN1200: el panel no contesta despues del reinicio suave\n");
+            DbgPrint("ELAN1200: no se escribe nada mas, y el bucle arranca igual\n");
+            DbgPrint("ELAN1200: ejecuta 3-reintentar.bat cuando quieras reintentar\n");
+            alreadyTouchpad = TRUE;     /* skip the writes, keep reading */
             DbgPrint("ELAN1200: ============================================\n");
-            DbgPrint("ELAN1200: --- verdict: pad already wedged, nothing tried ---\n");
-            return STATUS_SUCCESS;
         }
 
         if (alreadyTouchpad)
@@ -2399,6 +2497,12 @@ ElanStopDevice(
         KeCancelTimer(&Device->PollTimer);
         KeFlushQueuedDpcs();
         Device->PollingMode = FALSE;
+
+        if (Device->ConfigWorkItem != NULL)
+        {
+            IoFreeWorkItem(Device->ConfigWorkItem);
+            Device->ConfigWorkItem = NULL;
+        }
     }
 
     if (Device->IrqConnected)
