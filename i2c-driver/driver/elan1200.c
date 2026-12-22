@@ -1929,7 +1929,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v65"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v66"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2360,7 +2360,12 @@ ElanConfigThread(
              */
             ULONG now = (ULONG)(KeQueryInterruptTime() / 10000);
 
+            /* v66: and only when the pad really is sending mouse reports. A
+             * pad that says nothing at all is not a pad in mouse mode, and
+             * rewriting the mode there only interrupts a stream that works.
+             */
             if (device->LastOtherMs != 0 &&
+                device->LastReportId == ELAN_REPORT_MOUSE &&
                 (now - device->LastOtherMs) < 3000 &&
                 (device->LastTouchMs == 0 || (now - device->LastTouchMs) > 2000))
             {
@@ -4462,7 +4467,16 @@ ElanReadInputReport(
     /* v55: keep an eye on what the pad is actually sending. A pad in mouse
      * mode sends report 0x01 and never 0x04, and that used to be invisible.
      */
-    if (buffer[0] == ELAN_REPORT_TOUCH)
+    /* v66: the report id lives in buffer[2], right after the two byte length
+     * prefix. v55 to v65 tested buffer[0], which is the low byte of that length
+     * and never 0x04, so every touch report was filed as "some other report":
+     * LastTouchMs stayed at zero and the settings thread decided two seconds
+     * later that the pad was in mouse mode and rewrote the mode on top of a
+     * perfectly good touch stream. The log 45 is exactly that: thirty five
+     * touch reports with real coordinates, the first injection accepted, and
+     * then "the pad is answering as a mouse (1 of 20)" out of nowhere.
+     */
+    if (buffer[2] == ELAN_REPORT_TOUCH)
     {
         Device->LastTouchMs = (ULONG)(KeQueryInterruptTime() / 10000);
     }
