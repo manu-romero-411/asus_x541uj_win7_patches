@@ -10,7 +10,7 @@ if errorlevel 1 (
 cd /d "%~dp0"
 set OUT=%USERPROFILE%\Desktop\estado-elanown.txt
 
-echo ELAN1200 v64 - estado del dueno del bloque > "%OUT%"
+echo ELAN1200 v65 - estado del dueno del bloque > "%OUT%"
 echo fecha: %DATE% %TIME% >> "%OUT%"
 echo. >> "%OUT%"
 

@@ -1,76 +1,74 @@
-ELAN1200 v64 - EL TOUCHPAD ESTA VIVO. AHORA ES EL MODO
-======================================================
+ELAN1200 v65 - ARRANQUE A DEMANDA OTRA VEZ, Y EL INF SIN LA LINEA MALA
+======================================================================
 
-Lo que dice el log 44, que son ocho lineas y valen oro
+Lo que cuentan tus tres frases
 ---------------------------------------------------------------------------
-    ELAN1200: irq=0 reports=33 changes=33 id=0x07 len=7 data=07 0d 40 01 ...
-    ELAN1200: the pad is answering as a mouse, not as a touchpad:
-              writing the mode again (3 of 5)
-    ELAN1200: irq=0 reports=34 changes=34 id=0x05 len=10 data=05 fd f4 01 ...
-    ELAN1200: irq=0 reports=35 ... id=0x03 len=12 ...
+1) "cuando reinicio, el dispositivo da error 28, el log no pinta nada"
 
-El bloque I2C estaba ENCENDIDO, el panel estaba CONTESTANDO y el driver estaba
-leyendo informes suyos. Lo que pasa es que contestaba como raton (informes 0x03,
-0x05 y 0x07) en lugar de como touchpad (0x04), y los cinco reintentos del modo
-no lo cambiaban.
+   El log no pinta nada porque el driver NO ESTA CORRIENDO. Lo puse en marcha
+   con el sistema (start= system) y eso lo carga demasiado pronto: a esa altura
+   la clase de raton (mouclass) todavia no existe y el driver no puede
+   conectarse a ella, que es lo primero que hace. Se queda sin cargar y no hay
+   nada que leer. Con start= demand arranca a los 25 segundos, cuando ya esta
+   todo, y por eso ha funcionado siempre.
 
-O sea: el problema del bloque, el que llevamos persiguiendo desde el log 37,
-esta resuelto con una linea del instalador: start= system. El driver arranca al
-principio en lugar de a los 25 segundos y llega al bloque antes de que se
-duerma. Eso es lo que ha cambiado entre el log 43 (muerto) y el 44 (vivo).
+   Vuelta a start= demand. La ventaja de rebote: ahora puedes abrir DebugView
+   al entrar y coger el log entero desde el principio.
 
-Y el error de la captura
+2) "al reinstalar el driver desde el devmgmt, sale esa captura"
+
+   El mismo error de siempre: "le falta una entrada necesaria". En la v64
+   arregle una cosa y rompi otra. Lo que hay mal ahora es la linea que puse
+   para darle nombre al dispositivo:
+
+       HKR,,,,"ELAN1200 power keeper ..."
+
+   Esa forma tiene cinco campos y el de los flags queda vacio; el analizador de
+   INF no lo traga. Fuera la seccion .hw entera, que no hace ninguna falta.
+
+3) "al aplicar el bat 1, si vuelve a funcionar"
+
+   Eso es lo importante: con el driver arrancado A MANO, funciona. O sea que el
+   driver, el bloque, el panel y la inyeccion estan bien; lo que falla es solo
+   como arranca Windows. Y con start= demand vuelve a arrancar como siempre.
+
+Que cambia la v65
 ---------------------------------------------------------------------------
-"Al archivo de instalacion del controlador para este dispositivo le falta una
-entrada necesaria." Ese mensaje es el que da Windows cuando el INF manda copiar
-un fichero con CopyFiles y no hay una seccion [SourceDisksFiles] diciendo de
-donde sale. Faltaba. Ya esta, con su [SourceDisksNames]. El INF de la v60 y la
-v61 estaba incompleto; pnputil no decia nada util, pero el Administrador de
-dispositivos si.
+1) start= demand otra vez (Start=3), con la tarea de arranque que ya habia.
+2) El INF del dueno, sin la linea de AddReg mal formada y con su
+   [SourceDisksFiles]. Si ahora entra, el bloque no se apagara nunca; si sale
+   otra vez el mismo error, ya se que este INF no se puede instalar asi y lo
+   dejo por imposible sin gastar mas rondas.
+3) Todo lo de la v63/v64 sigue: el rearranque a PnP ya se pide de verdad (los
+   dos codigos de "dime cuanto sitio" aceptados), la ventana rapida de 3
+   segundos, y el modo con numeros y veinte reintentos.
 
-Que cambia la v64
+Que hacer, exactamente
 ---------------------------------------------------------------------------
-1) EL MODO, CON NUMEROS. Cada escritura del modo dice ahora lo que devuelve y
-   lo que el panel deja en el registro de datos:
+1. Descomprime, abre DebugView como administrador con Capture Kernel.
+2. 1-instalar-y-arrancar.bat como administrador. Arranca el driver en ese
+   momento: si el panel esta vivo, el log lo dira en el acto.
+3. Deja el equipo quieto dos minutos, luego mueve el dedo.
+4. Reinicia, abre DebugView otra vez, y mandame el log de los dos momentos.
 
-       mode 1: switches 0x00000000
-       mode 1: button type 0x00000000
-       mode 1: mode 0x00000000
-       what the pad left in the data register ...
-
-   Con eso se ve si el panel acepta la escritura y contesta, o si nos ignora.
-
-2) SE REINTENTA VEINTE VECES, no cinco. Y cada reintento hace un ciclo de
-   corriente completo al panel (SET_POWER off, 300 ms, on, 400 ms) antes de
-   escribir el modo, que es lo mas parecido a "desenchufarlo y enchufarlo" que
-   se puede hacer por I2C.
-
-3) EL INF DEL DUENO, ARREGLADO. Si ahora entra, el bloque deja de apagarse
-   nunca, y todo esto sobra. Si no entra, el driver ya se defiende solo.
-
-Como se prueba
+Lo que estoy buscando, y por que
 ---------------------------------------------------------------------------
-1. Descomprime, 1-instalar-y-arrancar.bat como administrador.
-2. REINICIA (el dueno lo necesita; el driver ya no).
-3. DebugView como administrador, Capture -^> Capture Kernel, ANTES de que
-   arranque el driver si puedes, y no toques el touchpad treinta segundos.
-4. Manda el log COMPLETO. El del 44 eran ocho lineas y he tenido que adivinar
-   media historia: con el completo se ve el arranque entero.
+    --- hardware attempt 1, full PCI cycle ---
+    restart: pci has N device objects, looking for 1501
+    restart: telling PnP that device ... at 1501 is not well
+    fast: the controller answered after N ms, writing the mode at once
 
-Lo que hay que buscar:
+Eso es el mecanismo de despertar, que nunca hemos llegado a ver funcionando:
+en el log 43 fallaba por el codigo de error del tamano, y desde entonces no ha
+vuelto a ejecutarse porque el driver no arrancaba.
 
-    ELAN1200OWN: v64: the device is ours        <- el dueno entro
-    reports=N ... id=0x04                        <- el panel en modo touchpad
-    mode 1: mode 0x00000000                      <- el modo se acepta
-    what the pad left in the data register ...   <- y lo que contesta
+    the pad is answering as a mouse, not as a touchpad (N of 20)
+    mode 1: mode 0x00000000
+    what the pad left in the data register ...
 
-Si sale "mode 1: mode 0x00000000" y aun asi los informes son 0x03/0x05/0x07, el
-panel acepta la orden y la ignora, y entonces el paso siguiente es escribir el
-modo por el otro camino (SET_REPORT por el registro de salida, no por el de
-comandos), que ya esta medio escrito en el driver.
+Eso es el modo. En el log 44 el panel estaba vivo y contestando como raton:
+ahora cada escritura dice que devuelve, y con veinte reintentos y un ciclo de
+corriente entre ellos.
 
-Lo que sigue igual
----------------------------------------------------------------------------
-- el bloque se despierta y se recupera (restart + ventana rapida)
-- start= system, valores por defecto, dos dedos, primer dedo manda
-- sin comprobaciones de hash en el instalador
+Si no sale ninguna de las dos, con el log completo se vera por que, y sin
+adivinar.

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ELAN1200 v64 - la version con log
+title ELAN1200 v65 - la version con log
 net session >nul 2>&1
 if errorlevel 1 (
     echo EJECUTA ESTE FICHERO COMO ADMINISTRADOR.
@@ -10,13 +10,13 @@ if errorlevel 1 (
 cd /d "%~dp0"
 
 echo ==================================================================
-echo   ELAN1200 v64 - version CON LOG ^(elan1200-diag.sys^)
+echo   ELAN1200 v65 - version CON LOG ^(elan1200-diag.sys^)
 echo ==================================================================
 echo.
 echo   Abre DebugView como administrador, Capture -^> Capture Kernel,
 echo   y comprueba que esta capturando. Luego vuelve aqui.
 echo.
-echo   En el log tiene que salir:  restart: pci has ...  y  ***** v64
+echo   En el log tiene que salir:  restart: pci has ...  y  ***** v65
 echo.
 pause
 echo.
@@ -33,9 +33,9 @@ if errorlevel 1 (
     exit /b 1
 )
 echo    hecho.
-echo 3) Servicio de arranque del sistema ...
-sc create elan1200 type= kernel start= system error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 1 /f >nul
+echo 3) Servicio ...
+sc create elan1200 type= kernel start= demand error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 3 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v LegacyMode /t REG_DWORD /d 1 /f >nul
 sc start elan1200 >nul 2>&1
 echo    hecho.

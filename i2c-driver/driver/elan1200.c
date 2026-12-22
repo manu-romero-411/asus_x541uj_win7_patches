@@ -1929,7 +1929,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v64"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v65"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several

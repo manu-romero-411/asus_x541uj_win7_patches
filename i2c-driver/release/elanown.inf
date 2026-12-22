@@ -1,4 +1,4 @@
-; elanown.inf -- v64, the owner of the LPSS I2C block (8086:9d61)
+; elanown.inf -- v65, the owner of the LPSS I2C block (8086:9d61)
 ;
 ; This INF binds elanown.sys - a driver that does nothing at all except exist -
 ; to the I2C controller the ELAN1200 hangs from. It exists for one reason: a
@@ -7,11 +7,12 @@
 ; switches it off a few seconds after anything stops touching it, which is what
 ; every log from the 37 to the 43 shows.
 ;
-; v64: the v60 INF was rejected by SetupAPI with "the driver installation file
+; v65: the v60 INF was rejected by SetupAPI with "the driver installation file
 ; for this device is missing a necessary entry ... written for Windows 95 or
-; later". That message is what Windows says when CopyFiles points at a file
-; section and there is no [SourceDisksFiles] saying where the file comes from.
-; It is there now, with [SourceDisksNames]. Nothing else changes.
+; later". Two things were wrong with it and both are gone now: there was no
+; [SourceDisksFiles] saying where elanown.sys comes from, and the v64 attempt to
+; add a device description used an AddReg line with an empty flags field, which
+; the INF parser will not take. No .hw section at all: it is not needed.
 ;
 ; It does not touch memory, interrupts, threads or registers, so it cannot
 ; fight with elan1200.sys, which keeps reading the pad from its own service
@@ -25,7 +26,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%PROVIDER%
-DriverVer=12/22/2026,1.0.0.64
+DriverVer=12/22/2026,1.0.0.65
 ; No catalog: the image carries its own embedded Authenticode signature and the
 ; machine runs with test signing on (see 5-firma-y-arranque.bat).
 ;CatalogFile=elanown.cat
@@ -34,7 +35,7 @@ DriverVer=12/22/2026,1.0.0.64
 DefaultDestDir = 12
 
 [SourceDisksNames]
-1 = %DISK_NAME%,,,""
+1 = %DISK_NAME%
 
 [SourceDisksFiles]
 elanown.sys = 1,,
@@ -49,17 +50,11 @@ elanown.sys = 1,,
 [Own_Install.NT]
 CopyFiles=Own_CopyFiles
 
-[Own_Install.NT.hw]
-AddReg=Own_Hw
-
 [Own_Install.NT.Services]
 AddService=elanown,%SPSVCINST_ASSOCSERVICE%,Own_Service
 
 [Own_CopyFiles]
 elanown.sys
-
-[Own_Hw]
-HKR,,,,"%OWN.Desc%"
 
 [Own_Service]
 DisplayName=%OWN.SvcDesc%

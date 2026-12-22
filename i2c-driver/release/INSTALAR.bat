@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ELAN1200 v64 - instalador
+title ELAN1200 v65 - instalador
 net session >nul 2>&1
 if errorlevel 1 (
     echo.
@@ -19,7 +19,7 @@ if /i "%~1"=="diag" (
 )
 
 echo ==================================================================
-echo   ELAN1200 v64 - instalacion
+echo   ELAN1200 v65 - instalacion
 echo ==================================================================
 echo.
 if exist "%SRC%" goto fichero_ok
@@ -57,9 +57,9 @@ if errorlevel 1 (
 echo    hecho.
 echo.
 
-echo 5) Creando el servicio, ahora de arranque del sistema ...
-sc create elan1200 type= kernel start= system error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 1 /f >nul
+echo 5) Creando el servicio ...
+sc create elan1200 type= kernel start= demand error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 3 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v LegacyMode /t REG_DWORD /d 1 /f >nul
 sc start elan1200 >nul 2>&1
 echo    codigo: %errorlevel%  ^(0 bien, 1058 arranco y se descargo, 577 firma^)
@@ -93,7 +93,7 @@ echo.
 if defined DIAG (
     echo   Esta es la version CON LOG. Tras reiniciar, abre DebugView como
     echo   administrador, Capture -^> Capture Kernel, y busca
-    echo       ***** ELAN1200 v64
+    echo       ***** ELAN1200 v65
     echo.
 )
 echo   Lo que tiene que salir en el log, cada seis segundos:
