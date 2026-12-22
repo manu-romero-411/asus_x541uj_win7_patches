@@ -785,9 +785,19 @@ ElanSendCommand(
         return status;
     }
 
-    if (DataLength != 0 && Data != NULL)
+    /* The input data of a command goes to the data register behind its own
+     * two-byte length, the same layout the device uses when it answers.
+     */
+    if (DataLength != 0 && Data != NULL && DataLength <= (ELAN_RESPONSE_BUF - 2))
     {
-        status = ElanWriteRegister(Device, ELAN_DATA_REG, Data, DataLength);
+        UCHAR payload[ELAN_RESPONSE_BUF];
+
+        payload[0] = (UCHAR)(DataLength & 0xFF);
+        payload[1] = (UCHAR)(DataLength >> 8);
+        RtlCopyMemory(&payload[2], Data, DataLength);
+
+        status = ElanWriteRegister(Device, ELAN_DATA_REG, payload,
+                                   (ULONG)(DataLength + 2));
     }
 
     return status;
@@ -802,7 +812,7 @@ ElanReadCommandResponse(
     const char *What
     )
 {
-    UCHAR buffer[16];
+    UCHAR buffer[ELAN_RESPONSE_BUF];
     USHORT length;
     NTSTATUS status;
 
@@ -817,8 +827,11 @@ ElanReadCommandResponse(
 
     length = (USHORT)(buffer[0] | (buffer[1] << 8));
 
-    DbgPrint("ELAN1200: %s -> len %u: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+    DbgPrint("ELAN1200: %s -> len %u: %02x %02x %02x %02x %02x %02x %02x %02x"
+             " %02x %02x %02x %02x %02x %02x\n",
              What, length,
-             buffer[2], buffer[3], buffer[4], buffer[5],
-             buffer[6], buffer[7], buffer[8], buffer[9]);
+             buffer[0], buffer[1], buffer[2], buffer[3],
+             buffer[4], buffer[5], buffer[6], buffer[7],
+             buffer[8], buffer[9], buffer[10], buffer[11],
+             buffer[12], buffer[13]);
 }

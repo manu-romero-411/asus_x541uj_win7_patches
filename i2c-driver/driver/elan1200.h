@@ -62,9 +62,19 @@
 #define ELAN_RPT_DESC_LEN       356
 
 #define HIDI2C_CMD_RESET        0x0001
+#define HIDI2C_CMD_GET_REPORT   0x0002
+#define HIDI2C_CMD_SET_REPORT   0x0003
 #define HIDI2C_CMD_SET_POWER    0x0008
 #define HIDI2C_POWER_ON         0x0000
 #define HIDI2C_POWER_SLEEP      0x0001
+
+/* Report ids taken from the pad's own report descriptor. The touch report is
+ * 14 bytes (id 0x04 plus 13); 0x0d is a four-byte feature report, so a frame
+ * carrying 0x0d can only be an answer to a command, never a finger position.
+ */
+#define ELAN_REPORT_TOUCH       0x0004
+#define ELAN_REPORT_FEATURE_0D  0x000D
+#define ELAN_RESPONSE_BUF       16
 
 /* --- PCI location of the I2C controller (Sunrise Point-LP / Kaby Lake LPSS) ---
  * The driver installs on the controller itself (PCI\VEN_8086&DEV_9D61), not on
