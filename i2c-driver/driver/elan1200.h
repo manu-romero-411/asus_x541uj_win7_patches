@@ -258,6 +258,7 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             ContactsTip[2];
     BOOLEAN             ContactsSeen[2];
     ULONG               ContactsMs[2];
+    ULONG               ContactsDownMs[2];  /* when each one landed */
     BOOLEAN             TwoFinger;
     BOOLEAN             TwoFingerWheeled;  /* this gesture scrolled: not a click */
     ULONG               TwoFingerStartMs;
@@ -265,6 +266,15 @@ typedef struct _ELAN1200_DEVICE
     LONG                ScrollAccum;
     LONG                LastAverageX;
     LONG                LastAverageY;
+
+    /* v57: the pad belongs to one finger as soon as a second one lands far
+     * away, or a third one lands at all. PrimaryContact is that finger and
+     * everything else stays silent until they have all lifted.
+     */
+    LONG                PrimaryContact;
+    BOOLEAN             ExtraIgnored;
+    LONG                PairSpread2;        /* widest gap seen, squared */
+    ULONG               PairSpread;         /* percent of the width, 50 */
 
     /* Buttons and wheel go out one per poll tick, 10 ms apart. Explorer
      * ignores a press and a release that arrive in the same instant, and two
@@ -343,6 +353,10 @@ typedef struct _ELAN1200_DEVICE
     ULONG               ModeFixTries;
     ULONG               Diagnose;             /* run the old probing stages */
     ULONG               ReportDescLength;      /* from the HID descriptor */
+    BOOLEAN             PollHold;              /* reading stopped: block dead */
+    ULONG               ResumeRestart;         /* ask PnP to restart 00:15.1 */
+    ULONG               RestartTries;
+    ULONG               VerdictShown;
     ULONG               RecoverTries;
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;

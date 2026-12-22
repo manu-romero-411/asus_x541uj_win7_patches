@@ -1,66 +1,72 @@
-ELAN1200 v56 - LA ETAPA CINCO DESHACIA EL TRABAJO
-==================================================
+ELAN1200 v57 - DOS DEDOS, Y EL BLOQUE QUE NO SE ENCIENDE
+=======================================================
 
-El fallo, y es mio
+Dos dedos: que cuenta y que no
 ---------------------------------------------------------------------------
-El log 35 lo deja claro y en tres lineas:
+1) El clic derecho con dos dedos solo sale si los dos dedos estan a menos de
+   la MITAD del ancho del panel, medido en linea recta (se compara la
+   distancia de verdad, asi que da igual como esten colocados). Si estan mas
+   separados, ese gesto no hace clic derecho.
 
-    21.21  SET_REPORT(0x03 = 03 00) -> 0x00000000     modo touchpad escrito
-    24.04  v27 stage 5: back to mouse, leave it usable
-    24.04  SET_REPORT(0x03 = 00 00) -> 0x00000000     y deshecho tres segundos despues
-    25.02  polling every 10 ms ... started
+2) Un segundo dedo que aparece mas lejos de esa mitad, y un TERCER dedo
+   aparezca donde aparezca, hacen que el panel pase a ser de un solo dedo:
+   solo cuenta el que llego primero. Ese dedo mueve el puntero y puede
+   pulsar; los demas no mueven nada, no hacen scroll y no hacen clic.
 
-La v55 escribio el modo touchpad bien. Y la etapa 5 de la v27 -una prueba de
-diagnostico de hace veinte versiones, que termina poniendo el panel otra vez
-como raton- lo deshizo justo antes de que el bucle empezara a leer. En la v55
-puse detras de un interruptor las etapas 3 y 4... y me deje la 5, que es
-justamente la que revierte. El resultado: el panel en modo raton (informe
-0x01), el driver esperando el 0x04, y el puntero quieto.
+3) Cuando el primero se levanta, los otros siguen sin contar hasta que se
+   levanten todos. Despues de levantarlos y volverlos a apoyar, son dedos
+   nuevos y todo funciona normal otra vez.
 
-De paso, el vigilante de la v55 si se dio cuenta ("the pad is answering as a
-mouse") y volvio a escribir el modo, pero para entonces el panel estaba en un
-estado mezclado (informes 0x05 y marcos raros) y ya no hubo manera.
+El limite se puede cambiar: clave PairSpread, en porcentaje del ancho, 50 por
+defecto (5 a 100). Se aplica al momento, sin reiniciar el driver.
 
-Que cambia la v56
+La suspension: lo que dice el log 37
 ---------------------------------------------------------------------------
-1) La etapa 5 ya no se ejecuta nunca, salvo con Diagnose=1 en el registro. En
-   produccion no se escribe NADA que no sea el modo touchpad.
+El panel estaba funcionando (id=0x04, clics, scroll) hasta el segundo 308.
+Despues de la suspension, a partir del 317:
 
-2) La etapa 2 tampoco, y la sonda de la etapa 1 pasa de 100 lecturas cada
-   20 ms (dos segundos) a 20 lecturas cada 5 ms (cien milisegundos). El
-   arranque es mas corto y no hay dos segundos en los que el panel pueda
-   quedar a medias.
+    recovery: command 0x0006, BAR0 0xfe022004, id 9d618086
+    LPSS resets 0x204: 0x00000000 -> 0x00000000
+    IC_COMP_TYPE = 0x00000000, expected 0x44570140
 
-3) Escalera de intentos para poner el modo, porque hay mas de una forma de
-   pedirlo y no sabemos cual acepta este panel cuando viene de modo raton:
-       1. interruptores, tipo de boton, modo   (la secuencia de siempre)
-       2. solo el modo
-       3. interruptores y modo, sin tipo de boton
-       4. apagar y encender el panel, y luego el modo
-   Cada intento espera 80 ms y se repite como mucho cinco veces desde el
-   vigilante, cada dos segundos.
+Traducido: la funcion PCI sigue ahi y contesta en espacio de configuracion,
+pero TODOS los registros del bloque leen cero, incluso despues de un ciclo
+completo D3hot -> D0 y de devolver el BAR a su sitio. Un bloque que hace eso
+no esta roto: esta SIN ALIMENTAR. En este equipo nadie tiene un driver para
+8086:9d61, y en Windows eso significa que al reanudar no hay nadie que le pida
+al dispositivo que se encienda: la alimentacion se queda cortada hasta un
+apagado completo. Por eso el reinicio del driver da codigo 0 y el panel sigue
+muerto: el driver carga bien, pero no hay hardware que leer.
 
-4) Si aun asi no aparece un solo informe 0x04, el driver vuelca el DESCRIPTOR
-   DE INFORMES del panel en el log (356 bytes en lineas de 32). Con eso se
-   puede leer exactamente que es el informe 0x01 que manda en modo raton, y en
-   la siguiente version se puede traducir directamente: si el panel se empena
-   en hablar como raton, el driver le entendera igual.
-
-Que tiene que salir en el log
+Que cambia la v57 en ese camino
 ---------------------------------------------------------------------------
-    SET_REPORT(0x03 = 03 00) -> 0x00000000
-    stage 1 touchpad: 20 reads, ... id 0x04 ...
-    polling every 10 ms
+- Tres lecturas fallidas y el driver deja de leer. El log 37 tiene siete mil
+  lecturas fallidas seguidas y ninguna linea util; eso se acabo.
+- La recuperacion se hace desde el hilo de ajustes, con la lectura parada, y
+  lo cuenta linea a linea (PCI, mapa, controlador, panel).
+- Cada cuatro intentos, el driver le pide a Plug and Play que vuelva a
+  arrancar el dispositivo, que es lo mismo que hace el Administrador de
+  dispositivos al deshabilitar y habilitar. Es un aviso, no un ciclo a lo
+  bruto, y se puede apagar con la clave ResumeRestart = 0.
+- Si a los quince intentos el bloque sigue a cero, el log lo dice una vez y se
+  deja de insistir.
 
-y el puntero moviendose. Si sale "the pad is answering as a mouse" y luego el
-volcado del descriptor, mandame esas lineas: con el descriptor se acaba esto.
-
-Y si quieres empezar de cero, apaga el equipo del todo antes de instalar
-(Apagar, no Reiniciar): asi el panel arranca en su estado de fabrica.
-
-Lo de siempre, ya resuelto
+Prueba decisiva (30 segundos, sin instalar nada)
 ---------------------------------------------------------------------------
-- el driver carga aunque el bloque este muerto y lo reintenta (v54), nada de 1167
-- recuperacion tras la suspension con ciclo PCI (v53)
+Despues de una suspension, con el panel muerto: Administrador de dispositivos
+-> Controladoras de bus serie universal / Sistema -> el dispositivo
+8086:9D61 (Intel I2C) -> clic derecho -> Deshabilitar -> Habilitar.
+
+Si despues de eso el panel vuelve sin reiniciar, esta confirmado: el bloque se
+enciende cuando alguien lo arranca, y la solucion definitiva es un driver
+pequeno que se quede con ese dispositivo para que Windows lo encienda solo al
+reanudar. Mandame el resultado de esa prueba y lo monto.
+
+El resto, igual que la v56
+---------------------------------------------------------------------------
+- la etapa 5 de la v27 (la que devolvia el panel a modo raton) no se ejecuta
+  nunca salvo con Diagnose=1
+- escalera para poner el modo touchpad, y volcado del descriptor si no hay 0x04
 - sensibilidad 65, palma con pestillo, arrastre con ventana y distancia,
-  boton fisico con deriva ignorada, doble clic sin cadena (v50 a v52)
+  boton fisico con deriva ignorada, doble clic sin cadena
+- el driver carga aunque el bloque este muerto, sin error 1167

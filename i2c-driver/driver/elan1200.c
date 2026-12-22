@@ -32,6 +32,22 @@
 
 #include "elan1200.h"
 
+/* Three of the routines used to hand the controller back to Plug and Play are
+ * exported by the kernel but not declared by this WDK: ntifs.h has the first
+ * one and the other two are in no header here at all. The prototypes are the
+ * documented ones from the WDK headers of the same version.
+ */
+NTKERNELAPI
+NTSTATUS
+IoEnumerateDeviceObjectList(
+    _In_ PDRIVER_OBJECT DriverObject,
+    PDEVICE_OBJECT *DeviceObjectList,
+    _In_ ULONG DeviceObjectListSize,
+    _Out_ PULONG ActualNumberDeviceObjects
+    );
+
+extern POBJECT_TYPE *IoDriverObjectType;
+
 static NTSTATUS
 ElanAddDevice(
     _In_ PDRIVER_OBJECT DriverObject,
@@ -461,6 +477,9 @@ ElanLegacyStart(
         }
 
         RtlZeroMemory(device, sizeof(ELAN1200_DEVICE));
+        device->PairSpread    = 50;         /* v57: the pair rule needs a value
+                                             * before the pad has ever answered */
+        device->ResumeRestart = 1;          /* and the resume fix does too */
         device->PciDevFn      = candidates[i];
         device->PciVendorId   = ELAN_PCI_VENDOR;
         device->PciDeviceId   = (i == 0) ? ELAN_PCI_DEVICE : ELAN_PCI_DEVICE_ALT;
@@ -1899,7 +1918,12 @@ ElanConnectMouseClass(
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
 #define ELAN_RECOVER_AFTER  50      /* reads in a row that mean "dead" */
-#define ELAN_VERSION        "v56"   /* this string has to show up in the log */
+/* v57: three failures in a row are enough to stop reading. A hundred reads a
+ * second of a block that is not answering gets nobody anywhere; the log 37 has
+ * seven thousand of them and not one useful line.
+ */
+#define ELAN_READ_FAIL_STOP 3
+#define ELAN_VERSION        "v57"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2118,6 +2142,29 @@ ElanRefreshSettings(
         Device->TopGuard = value;
     }
 
+    value = Device->PairSpread;
+    if (ElanReadDword(L"PairSpread", &value) && value >= 5 && value <= 100)
+    {
+        if (value != Device->PairSpread && Announce)
+        {
+            DbgPrint("ELAN1200: pair spread %lu -> %lu%% of the width\n",
+                     Device->PairSpread, value);
+        }
+        Device->PairSpread = value;
+    }
+
+    value = Device->ResumeRestart;
+    if (ElanReadDword(L"ResumeRestart", &value) && value <= 1)
+    {
+        if (value != Device->ResumeRestart && Announce)
+        {
+            DbgPrint("ELAN1200: resume restart %lu -> %lu (1 = ask PnP to"
+                     " restart the controller after a bad resume)\n",
+                     Device->ResumeRestart, value);
+        }
+        Device->ResumeRestart = value;
+    }
+
     value = Device->DoubleTapMs;
     if (ElanReadDword(L"DoubleTapMs", &value) && value >= 100 && value <= 1500)
     {
@@ -2254,6 +2301,8 @@ ElanRefreshSettings(
                  Device->RightZone,
                  Device->TapMinMs, Device->TapMaxMs, Device->TapMaxMove,
                  Device->TapHoldMs, Device->TypingGuardMs, Device->InertiaOn);
+        DbgPrint("ELAN1200: pair spread %lu%% of the width, resume restart %lu\n",
+                 Device->PairSpread, Device->ResumeRestart);
     }
 
     InterlockedIncrement(&Device->ConfigReads);
@@ -2290,7 +2339,8 @@ ElanConfigThread(
         {
             ElanTryBringUp(device);
         }
-        else if (device->RecoverRequested && device->Started)
+        else if ((device->RecoverRequested || device->PollHold) &&
+                 device->Started)
         {
             ElanRecover(device);
         }
@@ -2333,6 +2383,107 @@ ElanConfigThread(
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+/* v57: the last thing that can be tried from here.
+ *
+ * The log 37 is blunt about what a resume leaves behind: every register of the
+ * LPSS block reads zero, the PCI function still answers in config space, and
+ * no amount of D3hot cycling brings the block back. A block like that is not
+ * powered, and nothing in this driver can power it: on this machine no driver
+ * claims 8086:9d61, so when the machine wakes up nobody sends it a D0 and the
+ * ACPI power resource behind it stays off.
+ *
+ * What does bring such a device back is what Device Manager does when a device
+ * is disabled and enabled again: the device is thrown away and started from
+ * scratch. There is no supported call for that from outside the stack, but
+ * PnP will re-evaluate a device when it is told its state is invalid, and for
+ * a fresh start of the function that is a power-on. The PDO is found by
+ * asking the PCI driver for its device objects and matching the address.
+ *
+ * It is one call, it returns at once, and ResumeRestart=0 in the registry
+ * turns it off.
+ */
+static BOOLEAN
+ElanRestartControllerDevice(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    UNICODE_STRING name;
+    PDRIVER_OBJECT pciDriver = NULL;
+    PDEVICE_OBJECT *list = NULL;
+    ULONG needed = 0;
+    ULONG count = 0;
+    ULONG i;
+    ULONG wanted;
+    BOOLEAN done = FALSE;
+    NTSTATUS status;
+
+    wanted = (((ULONG)Device->PciDevFn >> 3) << 8) | ((ULONG)Device->PciDevFn & 7);
+
+    RtlInitUnicodeString(&name, L"\\Driver\\pci");
+    status = ObReferenceObjectByName(&name, OBJ_CASE_INSENSITIVE, NULL, 0,
+                                     *IoDriverObjectType, KernelMode, NULL,
+                                     (PVOID *)&pciDriver);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: restart: no \\Driver\\pci 0x%08lx\n", status);
+        return FALSE;
+    }
+
+    status = IoEnumerateDeviceObjectList(pciDriver, NULL, 0, &needed);
+    if (!NT_SUCCESS(status) || needed == 0)
+    {
+        ObDereferenceObject(pciDriver);
+        return FALSE;
+    }
+
+    list = (PDEVICE_OBJECT *)ExAllocatePoolWithTag(NonPagedPool,
+                                                   needed * sizeof(PDEVICE_OBJECT),
+                                                   ELAN1200_TAG);
+    if (list == NULL)
+    {
+        ObDereferenceObject(pciDriver);
+        return FALSE;
+    }
+
+    status = IoEnumerateDeviceObjectList(pciDriver, list,
+                                         needed * sizeof(PDEVICE_OBJECT), &count);
+    if (NT_SUCCESS(status))
+    {
+        for (i = 0; i < count; i++)
+        {
+            ULONG address = 0;
+            ULONG length = 0;
+
+            if (!NT_SUCCESS(IoGetDeviceProperty(list[i], DevicePropertyAddress,
+                                                sizeof(address), &address, &length)))
+            {
+                continue;
+            }
+
+            if ((address & 0xFFFF) != wanted)
+            {
+                continue;
+            }
+
+            DbgPrint("ELAN1200: restart: telling PnP that device %p at %04lx is"
+                     " not well, so it starts it again\n", list[i], address);
+            IoInvalidateDeviceState(list[i]);
+            done = TRUE;
+        }
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        ObDereferenceObject(list[i]);
+    }
+    ExFreePoolWithTag(list, ELAN1200_TAG);
+    ObDereferenceObject(pciDriver);
+
+    DbgPrint("ELAN1200: restart: %s\n",
+             done ? "asked, give it a second or two" : "no device matched");
+    return done;
+}
+
 /* v53: bring the controller back from the dead.
  *
  * Runs at passive level, from the settings thread, because everything it does
@@ -2353,15 +2504,24 @@ ElanRecover(
 
     Device->RecoverRequested = FALSE;
 
-    if (Device->RecoverTries >= 10)
+    if (Device->RecoverTries >= 15)
     {
-        DbgPrint("ELAN1200: recovery: ten tries and no luck, giving up until"
-                 " the driver or the machine is restarted\n");
+        if (Device->VerdictShown == 0)
+        {
+            Device->VerdictShown = 1;
+            DbgPrint("ELAN1200: ============================================\n");
+            DbgPrint("ELAN1200: el bloque I2C sigue apagado: sus registros leen 0\n");
+            DbgPrint("ELAN1200: y ningun ciclo de PCI lo enciende. Windows no tiene\n");
+            DbgPrint("ELAN1200: driver para 8086:9d61, asi que al reanudar nadie le\n");
+            DbgPrint("ELAN1200: pide que se encienda. Un apagado completo lo arregla;\n");
+            DbgPrint("ELAN1200: el driver arranca solo en cuanto el bloque contesta.\n");
+            DbgPrint("ELAN1200: ============================================\n");
+        }
         return;
     }
     Device->RecoverTries++;
 
-    DbgPrint("ELAN1200: --- recovery attempt %lu, %ld reads failed ---\n",
+    DbgPrint("ELAN1200: --- recovery attempt %lu (%ld reads failed) ---\n",
              Device->RecoverTries, Device->FailStreak);
 
     /* the DPC must not read the pad while the mapping changes */
@@ -2391,8 +2551,8 @@ ElanRecover(
     status = ElanControllerInit(Device);
     if (!NT_SUCCESS(status))
     {
-        DbgPrint("ELAN1200: recovery: the controller does not answer 0x%08lx\n",
-                 status);
+        DbgPrint("ELAN1200: recovery: the controller does not answer 0x%08lx,"
+                 " the block has no power\n", status);
         goto restart_polling;
     }
 
@@ -2417,19 +2577,36 @@ ElanRecover(
         goto restart_polling;
     }
 
-    ElanPadToTouchpad(Device);
+    ElanEnterTouchpadMode(Device, 1);
 
     Device->FailStreak = 0;
     Device->ReadErrors = 0;
     Device->RecoverTries = 0;
+    Device->RestartTries = 0;
+    Device->VerdictShown = 0;
     DbgPrint("ELAN1200: recovered: the controller and the pad answer again\n");
 
-restart_polling:
-
+    Device->PollHold = FALSE;
     Device->Started = TRUE;
     KeSetTimer(&Device->PollTimer,
                RtlConvertLongToLargeInteger(-10 * 1000 * 10),
                &Device->PollDpc);
+    return;
+
+restart_polling:
+
+    /* v57: reading stays on hold, and every fourth attempt hands the device
+     * back to PnP in the hope that a fresh start powers the block.
+     */
+    if (Device->ResumeRestart != 0 &&
+        (Device->RecoverTries % 4) == 0 &&
+        Device->RestartTries < 2)
+    {
+        Device->RestartTries++;
+        ElanRestartControllerDevice(Device);
+    }
+
+    Device->Started = TRUE;     /* so the settings thread keeps trying */
 }
 
 /* v54: the hardware side of the bring-up, on its own, so it can be retried.
@@ -2695,6 +2872,7 @@ ElanTryBringUp(
     Device->BringUpTries = 0;
     Device->FailStreak = 0;
     Device->ReadErrors = 0;
+    Device->PollHold = FALSE;
     Device->Started = TRUE;
     ElanStartPolling(Device);
 
@@ -3025,6 +3203,90 @@ ElanContactLive(
     return (ULONG)(Now - Device->ContactsMs[Index]) < ELAN_CONTACT_STALE_MS;
 }
 
+/* v57: how far apart the two fingers may sit and still be a pair.
+ *
+ * The rule is half the width of the pad, in any direction, so the two
+ * contacts are compared by the straight line between them: squares, added,
+ * compared with the square of the limit. Nothing is squared that does not fit
+ * in a LONG, and there is no square root to take.
+ */
+static LONG
+ElanPairLimit2(
+    _In_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG percent = Device->PairSpread;
+    LONG limit;
+
+    if (percent < 5 || percent > 100)
+    {
+        percent = 50;
+    }
+
+    limit = (LONG)(((LONG)ELAN_PAD_WIDTH * (LONG)percent) / 100);
+    return limit * limit;
+}
+
+static BOOLEAN
+ElanPairWiderThanHalf(
+    _In_ PELAN1200_DEVICE Device
+    )
+{
+    LONG dx = Device->ContactsX[0] - Device->ContactsX[1];
+    LONG dy = Device->ContactsY[0] - Device->ContactsY[1];
+
+    return (BOOLEAN)((dx * dx + dy * dy) >= ElanPairLimit2(Device));
+}
+
+/* The finger that was there first owns the pad. With two contacts it is the
+ * one that landed earlier; with only one live it is that one.
+ */
+static LONG
+ElanOldestLive(
+    _In_ PELAN1200_DEVICE Device,
+    _In_ ULONG Now
+    )
+{
+    BOOLEAN live0 = ElanContactLive(Device, 0, Now);
+    BOOLEAN live1 = ElanContactLive(Device, 1, Now);
+
+    if (live0 && live1)
+    {
+        return (Device->ContactsDownMs[0] <= Device->ContactsDownMs[1]) ? 0 : 1;
+    }
+    if (live0)
+    {
+        return 0;
+    }
+    if (live1)
+    {
+        return 1;
+    }
+    return 0;
+}
+
+/* Only the finger that owns the pad counts: no second finger, whatever it
+ * does, may start a scroll, a click or a drag.
+ */
+static VOID
+ElanGiveUpToFirstFinger(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ ULONG Now,
+    _In_ PCSTR Why
+    )
+{
+    Device->ExtraIgnored = TRUE;
+    Device->PrimaryContact = ElanOldestLive(Device, Now);
+    Device->TwoFinger = FALSE;
+    Device->TwoFingerWheeled = FALSE;
+    Device->ScrollAccum = 0;
+    Device->InertiaNotches = 0;
+
+    DbgPrint("ELAN1200: %s: from here only finger %ld counts, the others stay"
+             " silent until they have all lifted\n",
+             Why, Device->PrimaryContact + 1);
+}
+
 static VOID
 ElanQueueClick(
     _Inout_ PELAN1200_DEVICE Device
@@ -3196,12 +3458,21 @@ ElanHandleTouch(
     BOOLEAN live1;
     BOOLEAN liveOther;
 
+    now = (ULONG)(KeQueryInterruptTime() / 10000);   /* milliseconds */
+
+    /* v57: a third finger never takes part in anything, however close it is,
+     * and it ends whatever the first two were doing. From that moment the pad
+     * belongs to the finger that was there first: the rest are ignored until
+     * they have all lifted, and then they are new fingers again.
+     */
     if (contact > 1)
     {
-        return;         /* a third finger changes nothing here */
+        if (!Device->ExtraIgnored)
+        {
+            ElanGiveUpToFirstFinger(Device, now, "a third finger");
+        }
+        return;
     }
-
-    now = (ULONG)(KeQueryInterruptTime() / 10000);   /* milliseconds */
 
     /* Bytes twelve and thirteen of the report look like the width and height
      * of the contact: a fingertip sits around 15 to 50, and the values grow
@@ -3309,9 +3580,44 @@ ElanHandleTouch(
     Device->ContactsMs[contact] = now;
     Device->ContactsSeen[contact] = TRUE;
 
+    if (tip && !hadContact)
+    {
+        Device->ContactsDownMs[contact] = now;      /* it has just landed */
+    }
+
     live0 = ElanContactLive(Device, 0, now);
     live1 = ElanContactLive(Device, 1, now);
     liveOther = (contact == 0) ? live1 : live0;
+
+    /* --- v57: the pad belongs to one finger ------------------------------
+     * A second finger that lands more than half the width away, measured in
+     * any direction, is not part of a gesture: it is somebody resting a hand
+     * or holding the machine. It kills the pair, the pair never starts a
+     * right click from that distance, and from then on only the finger that
+     * was already down moves the pointer.
+     */
+    if (Device->ExtraIgnored && !live0 && !live1)
+    {
+        Device->ExtraIgnored = FALSE;       /* every finger is off: clean slate */
+        Device->PrimaryContact = -1;
+    }
+
+    if (!Device->ExtraIgnored && live0 && live1 && ElanPairWiderThanHalf(Device))
+    {
+        ElanGiveUpToFirstFinger(Device, now,
+                                "second finger more than half a pad away");
+    }
+
+    if (Device->ExtraIgnored)
+    {
+        if ((LONG)contact != Device->PrimaryContact)
+        {
+            Device->TwoFinger = FALSE;
+            Device->ScrollAccum = 0;
+            return;         /* this finger does not exist */
+        }
+        liveOther = FALSE;  /* the finger that owns the pad is on its own */
+    }
 
     if (liveOther)
     {
@@ -3390,7 +3696,10 @@ ElanHandleTouch(
         return;
     }
 
-    both = (BOOLEAN)(live0 && live1);
+    /* v57: with a latched finger the pad is a one-finger pad, whatever the
+     * other contact is doing out there.
+     */
+    both = (BOOLEAN)(live0 && live1 && !Device->ExtraIgnored);
 
     if (both)
     {
@@ -3411,12 +3720,24 @@ ElanHandleTouch(
             Device->TwoFingerStartMs = now;
             Device->TwoFingerMoved = 0;
             Device->TwoFingerWheeled = FALSE;
+            Device->PairSpread2 = 0;
             Device->GestureNotches = 0;
             Device->InertiaNotches = 0;
             Device->ScrollAccum = 0;
             Device->LastAverageX = (Device->ContactsX[0] + Device->ContactsX[1]) / 2;
             Device->LastAverageY = (Device->ContactsY[0] + Device->ContactsY[1]) / 2;
             return;
+        }
+
+        {
+            LONG sdx = Device->ContactsX[0] - Device->ContactsX[1];
+            LONG sdy = Device->ContactsY[0] - Device->ContactsY[1];
+            LONG d2 = sdx * sdx + sdy * sdy;
+
+            if (d2 > Device->PairSpread2)
+            {
+                Device->PairSpread2 = d2;       /* the widest it has been */
+            }
         }
 
         ax = (Device->ContactsX[0] + Device->ContactsX[1]) / 2;
@@ -3503,8 +3824,13 @@ ElanHandleTouch(
              * behind. If the gesture moved the wheel at all, it was a scroll
              * and nothing else.
              */
+            /* v57: and only if the two fingers stayed closer than half the
+             * width of the pad the whole time. Two hands, one on each side,
+             * are not a right click.
+             */
             if (duration >= 40 && duration < 250 && Device->TwoFingerMoved < 60 &&
-                !Device->TwoFingerWheeled)
+                !Device->TwoFingerWheeled &&
+                Device->PairSpread2 < ElanPairLimit2(Device))
             {
                 ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN, 0);
                 ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_UP, 0);
@@ -3781,11 +4107,13 @@ ElanReadInputReport(
          * thread - which runs at passive level - to try to bring it back.
          * Doing it here is not an option: this runs in a DPC.
          */
-        if (Device->FailStreak >= ELAN_RECOVER_AFTER && !Device->RecoverRequested)
+        if (Device->FailStreak >= ELAN_READ_FAIL_STOP && !Device->RecoverRequested)
         {
             Device->RecoverRequested = TRUE;
+            Device->PollHold = TRUE;
             DbgPrint("ELAN1200: %ld reads failed in a row, the controller looks"
-                     " gone: asking for a restart\n", Device->FailStreak);
+                     " gone: reading stops here, the settings thread takes over\n",
+                     Device->FailStreak);
         }
         return;
     }
@@ -3898,7 +4226,7 @@ ElanPollDpc(
     UNREFERENCED_PARAMETER(Arg1);
     UNREFERENCED_PARAMETER(Arg2);
 
-    if (device->Started)
+    if (device->Started && !device->PollHold)
     {
         /* every 10 ms, so a click held back for TapHoldMs leaves on time even
          * when the pad is silent
@@ -4124,6 +4452,11 @@ ElanBringUp(
      */
     Device->PalmSize = 110;
     Device->RightZone = 50;         /* the pad's own line, split in the middle */
+    Device->PairSpread = 50;        /* a pair is closer than half the width */
+    if (Device->ResumeRestart == 0)
+    {
+        Device->ResumeRestart = 1;  /* v57: one PnP restart after a bad resume */
+    }
     Device->ButtonBand = 85;        /* only the bottom strip holds buttons */
     Device->TapHoldMs = 150;        /* the click is held back this long */
     Device->TapMinMs = 45;
