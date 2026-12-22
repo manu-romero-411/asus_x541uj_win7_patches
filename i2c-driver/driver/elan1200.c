@@ -1,4 +1,16 @@
-/* elan1200.c -- ELAN1200 I2C-HID touchpad driver for Windows 7
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * elan1200.c -- ELAN1200 I2C-HID touchpad driver for Windows 7
+ *
+ * Copyright (C) 2026 Manuel Jesus Romero Mateos
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the Free
+ * Software Foundation, either version 3 of the License, or (at your option)
+ * any later version. It is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+ * Public License for more details: https://www.gnu.org/licenses/gpl-3.0.txt
  *
  * M0b/M1/M3 skeleton:
  *   - binds the LPSS I2C controller itself (PCI\VEN_8086&DEV_9D61), because on
@@ -1799,7 +1811,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v50"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v51"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -1966,6 +1978,39 @@ ElanRefreshSettings(
                      Device->MaxStep, value);
         }
         Device->MaxStep = value;
+    }
+
+    value = Device->ButtonSlop;
+    if (ElanReadDword(L"ButtonSlop", &value) && value <= 600)
+    {
+        if (value != Device->ButtonSlop && Announce)
+        {
+            DbgPrint("ELAN1200: button slop %lu -> %lu units\n",
+                     Device->ButtonSlop, value);
+        }
+        Device->ButtonSlop = value;
+    }
+
+    value = Device->PalmHoldMs;
+    if (ElanReadDword(L"PalmHoldMs", &value) && value <= 5000)
+    {
+        if (value != Device->PalmHoldMs && Announce)
+        {
+            DbgPrint("ELAN1200: palm latch %lu -> %lu ms\n",
+                     Device->PalmHoldMs, value);
+        }
+        Device->PalmHoldMs = value;
+    }
+
+    value = Device->PalmBreak;
+    if (ElanReadDword(L"PalmBreak", &value) && value >= 40 && value <= 2000)
+    {
+        if (value != Device->PalmBreak && Announce)
+        {
+            DbgPrint("ELAN1200: palm break %lu -> %lu units\n",
+                     Device->PalmBreak, value);
+        }
+        Device->PalmBreak = value;
     }
 
     value = Device->TopGuard;
@@ -2356,6 +2401,10 @@ ElanHandleButtons(
 
     if (Buttons != Device->HeldButtons)
     {
+        Device->SlopX = 0;          /* a new press starts its own slop */
+        Device->SlopY = 0;
+        Device->SlopPassed = FALSE;
+
         DbgPrint("ELAN1200: physical buttons 0x%02x -> 0x%02x (tip %s)\n",
                  Device->HeldButtons, Buttons,
                  (Frame[3] & 0x02) ? "down" : "up");
@@ -2672,23 +2721,70 @@ ElanHandleTouch(
         }
     }
 
-    if (Device->PalmSize != 0 && tip && !Device->PalmSeen &&
-        (Device->ContactWidth >= Device->PalmSize ||
-         Device->ContactHeight >= Device->PalmSize))
+    if (Device->PalmSize != 0)
     {
-        Device->PalmSeen = TRUE;
-        DbgPrint("ELAN1200: contact of %lu by %lu, too big to be a finger,"
-                 " ignored until it lifts\n",
-                 Device->ContactWidth, Device->ContactHeight);
-    }
-    if (Device->PalmSize != 0 && Device->PalmSeen)
-    {
-        if (!tip)
+        if (tip && !Device->PalmSeen &&
+            (Device->ContactWidth >= Device->PalmSize ||
+             Device->ContactHeight >= Device->PalmSize))
         {
-            Device->PalmSeen = FALSE;
-            Device->ContactMaxSize = 0;
+            Device->PalmSeen = TRUE;
+            Device->PalmMs = now;
+            Device->PalmMove = 0;
+            DbgPrint("ELAN1200: contact of %lu by %lu, too big to be a finger,"
+                     " ignored until it lifts\n",
+                     Device->ContactWidth, Device->ContactHeight);
         }
-        return;         /* a palm does not move the pointer and does not click */
+
+        if (Device->PalmSeen)
+        {
+            Device->PalmMs = now;   /* the latch lives as long as the palm is read */
+            if (!tip)
+            {
+                Device->PalmSeen = FALSE;
+                Device->ContactMaxSize = 0;
+            }
+            return;     /* a palm does not move the pointer and does not click */
+        }
+
+        /* v51: the same palm reads 116 to 153 tall in some frames and as a
+         * normal finger in others, and in the log 31 those appearances are up
+         * to 1.8 seconds apart. Ignoring one contact was a coin toss; the
+         * latch now outlives the last palm-sized frame by PalmHoldMs.
+         *
+         * A pad that is off for a second after the hand lifts would be worse
+         * than the palm, so a finger that really travels PalmBreak units
+         * breaks the latch and gets the pad back at once.
+         */
+        if (Device->PalmHoldMs != 0 && Device->PalmMs != 0 &&
+            (now - Device->PalmMs) < Device->PalmHoldMs)
+        {
+            if (tip && ElanContactLive(Device, contact, now))
+            {
+                dx = X - Device->ContactsX[contact];
+                dy = Y - Device->ContactsY[contact];
+                Device->PalmMove += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+
+                if (Device->PalmMove >= (LONG)Device->PalmBreak)
+                {
+                    DbgPrint("ELAN1200: %ld units after the palm, that is a"
+                             " finger: the pad is back\n", Device->PalmMove);
+
+                    Device->PalmMs = 0;
+                    Device->PalmMove = 0;
+                    Device->ContactsX[contact] = X;
+                    Device->ContactsY[contact] = Y;
+                }
+            }
+            else
+            {
+                Device->PalmMove = 0;
+            }
+
+            if (Device->PalmMs != 0)
+            {
+                return;
+            }
+        }
     }
 
     /* Typing wins. The contact times are left alone on purpose, so a finger
@@ -2747,7 +2843,32 @@ ElanHandleTouch(
 
             if (dx != 0 || dy != 0)
             {
-                ElanMovePointer(Device, dx, dy);
+                /* v51: pressing the button makes the finger flatten and the
+                 * pad reports a few tens of units of travel that nobody asked
+                 * for. The log 31 measures it: 38 units at the 90th percentile
+                 * and 47 at the worst, while a real drag is thousands. So the
+                 * travel is held back until it passes ButtonSlop, and then it
+                 * all goes at once, so a drag still loses nothing.
+                 */
+                if (Device->ButtonSlop != 0 && !Device->SlopPassed)
+                {
+                    Device->SlopX += dx;
+                    Device->SlopY += dy;
+
+                    if ((Device->SlopX < 0 ? -Device->SlopX : Device->SlopX) +
+                        (Device->SlopY < 0 ? -Device->SlopY : Device->SlopY) >=
+                        (LONG)Device->ButtonSlop)
+                    {
+                        ElanMovePointer(Device, Device->SlopX, Device->SlopY);
+                        Device->SlopX = 0;
+                        Device->SlopY = 0;
+                        Device->SlopPassed = TRUE;
+                    }
+                }
+                else
+                {
+                    ElanMovePointer(Device, dx, dy);
+                }
             }
         }
 
@@ -3437,11 +3558,15 @@ ElanBringUp(
     /* v50: the pad is 3200 units across, about 103 mm, so one unit is 0.032
      * mm. At 100 the cursor moves one pixel per unit: 31 pixels per mm, the
      * same as a touchpad under Linux at speed 1, and the same as an 800 dpi
-     * mouse. The old 35 was a third of that, and that is the slowness.
+     * mouse. The old 35 was a third of that and felt like dragging; the next
+     * try at 100 was too much, so 65 sits between the two: 20 px per mm.
      */
-    Device->Sensitivity = 100;
+    Device->Sensitivity = 65;
     Device->Smooth = 40;            /* fraction of the step that is held back */
     Device->MaxStep = 400;          /* 13 mm in one report: no real finger */
+    Device->ButtonSlop = 60;        /* travel ignored while a button is down */
+    Device->PalmHoldMs = 1200;      /* the palm latch outlives the last palm read */
+    Device->PalmBreak = 300;        /* a finger travelling 10 mm ends it */
     Device->DragWindowMs = ELAN_DRAG_WINDOW_MS;  /* a grab has to start this soon */
     Device->DragStartMove = ELAN_DRAG_START_MOVE;/* and move at least this far */
     Device->TopGuard = 15;          /* distrust the top band: the resting hand */
@@ -3473,9 +3598,11 @@ ElanBringUp(
              Device->InertiaOn);
     ElanRefreshSettings(Device, FALSE);
     DbgPrint("ELAN1200: in use sensitivity %lu, smooth %lu, top speed %lu,"
-             " palm %lu, top band %lu\n",
+             " palm %lu (latch %lu ms, break %lu), button slop %lu,"
+             " top band %lu\n",
              Device->Sensitivity, Device->Smooth, Device->MaxStep,
-             Device->PalmSize, Device->TopGuard);
+             Device->PalmSize, Device->PalmHoldMs, Device->PalmBreak,
+             Device->ButtonSlop, Device->TopGuard);
 
     ElanStartConfigThread(Device);
 

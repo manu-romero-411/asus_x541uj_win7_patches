@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Copyright (C) 2026 Manuel Jesus Romero Mateos
+ *
+ * See elan1200.c for the full notice.
+ */
+
 /* elan1200.h -- ELAN1200 I2C-HID touchpad driver for Windows 7
  *
  * Stage: M0 skeleton. Binds ACPI\ELAN1200, maps the DesignWare I2C controller,
@@ -308,6 +315,14 @@ typedef struct _ELAN1200_DEVICE
     ULONG               DragWindowMs;       /* how long a second tap may stay down */
     ULONG               DragStartMove;      /* and how far it must move to grab */
     ULONG               MaxStep;            /* largest move per report */
+    ULONG               ButtonSlop;         /* movement ignored while a button is down */
+    LONG                SlopX;
+    LONG                SlopY;
+    BOOLEAN             SlopPassed;
+    ULONG               PalmHoldMs;         /* how long the palm latch outlives it */
+    ULONG               PalmBreak;          /* and how far a finger must move to end it */
+    ULONG               PalmMs;
+    LONG                PalmMove;
     ULONG               TopGuard;           /* percent of the height to distrust */
     BOOLEAN             TopIgnored;
     LONG                TapAccX;            /* pointer travel during a tap */
