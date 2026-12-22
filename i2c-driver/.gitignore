@@ -1,6 +1,7 @@
 *.o
 *.obj
 *.sys
+!release/*.sys
 *.pdb
 *.ilk
 *.exe

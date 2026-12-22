@@ -95,6 +95,8 @@ Que hay en la carpeta
 ---------------------------------------------------------------------------
     elan1200.sys            el driver de distribucion, sin log
     elan1200-diag.sys       el mismo, con log, para diagnosticar
+    elanown.sys             el dueno del bloque 8086:9d61 (desde la v60)
+    elanown.inf             su instalador, se pasa con pnputil -i -a
     elan1200-test.cer       el certificado de pruebas
     INSTALAR.bat            instalacion completa
     INSTALAR.bat diag       instalacion con la version de log

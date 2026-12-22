@@ -11,6 +11,8 @@ rem
 rem     sources\$OEM$\$$\Setup\Scripts\setupcomplete.cmd   <- este fichero
 rem     sources\$OEM$\$$\Setup\Scripts\elan1200\elan1200.sys
 rem     sources\$OEM$\$$\Setup\Scripts\elan1200\elan1200-test.cer
+rem     sources\$OEM$\$$\Setup\Scripts\elan1200\elanown.sys
+rem     sources\$OEM$\$$\Setup\Scripts\elan1200\elanown.inf
 rem
 rem  Windows copia $$ sobre %SystemRoot%, asi que en el equipo queda en
 rem  %SystemRoot%\Setup\Scripts\ y lo ejecuta el mismo.
@@ -31,6 +33,9 @@ copy /y "%HERE%\elan1200.sys" "%SystemRoot%\System32\drivers\elan1200.sys" >nul
 sc create elan1200 type= kernel start= demand error= normal binPath= "\SystemRoot\System32\drivers\elan1200.sys" DisplayName= "ELAN1200 I2C Touchpad" >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v Start /t REG_DWORD /d 3 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /v LegacyMode /t REG_DWORD /d 1 /f >nul
+
+rem el dueno del bloque 8086:9d61: sin el, Windows lo apaga y no hay panel
+if exist "%HERE%\elanown.inf" pnputil -i -a "%HERE%\elanown.inf" >nul 2>&1
 
 schtasks /create /f /tn "ELAN1200" /tr "sc start elan1200" /sc onstart /ru SYSTEM /rl HIGHEST >nul
 

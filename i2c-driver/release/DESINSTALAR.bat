@@ -20,8 +20,20 @@ sc delete elan1200 >nul 2>&1
 reg delete "HKLM\SYSTEM\CurrentControlSet\Services\elan1200" /f >nul 2>&1
 echo 3) Borrando el driver ...
 del /f "%SystemRoot%\System32\drivers\elan1200.sys" 2>nul
+echo 4) Quitando el dueno del bloque 8086:9d61 ...
+set OWN_FOUND=
+for %%F in ("%SystemRoot%\INF\oem*.inf") do (
+    findstr /i /c:"elanown" "%%~fF" >nul 2>&1 && (
+        set OWN_FOUND=1
+        pnputil -f -d "%%~nxF" >nul 2>&1
+        echo    paquete %%~nxF quitado.
+    )
+)
+if not defined OWN_FOUND echo    no habia ninguno instalado.
+del /f "%SystemRoot%\System32\drivers\elanown.sys" 2>nul
 echo.
-echo    hecho. El touchpad vuelve a estar como estaba: Windows 7 no tiene
+echo    hecho. Reinicia para que el bloque se quede otra vez sin dueno.
+echo    El touchpad vuelve a estar como estaba: Windows 7 no tiene
 echo    driver para el, asi que no habra touchpad hasta que lo reinstales.
 echo.
 choice /c SN /m "Quieres quitar tambien el certificado de confianza"

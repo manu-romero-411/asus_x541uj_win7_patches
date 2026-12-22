@@ -297,7 +297,8 @@ ElanPciKick(
     ULONG probe;
     ULONG size0;
     ULONG size1;
-    ULONGLONG started;
+    ULONG started;         /* wraps every 429 s; the subtraction below is
+                            * unsigned 32-bit on purpose, so it wraps with it */
 
     started = KeQueryInterruptTime();
 
@@ -392,7 +393,7 @@ ElanPciKick(
      * in the log 38 came from. It is timed and printed so it can be seen.
      */
     {
-        ULONG took = (ULONG)((KeQueryInterruptTime() - started) / 10000);
+        ULONG took = (KeQueryInterruptTime() - started) / 10000;
 
         if (took > 100)
         {

@@ -1,113 +1,108 @@
-ELAN1200 v59 - LA VENTANA DE CIEN MILISEGUNDOS, Y LO QUE FALTA
-==============================================================
+ELAN1200 v60 - EL DUENO DEL BLOQUE
+==================================
 
-Lo que dice el log 39 (esa sesion llevaba la v58)
+Que es esto nuevo
 ---------------------------------------------------------------------------
-El bloque desperto una vez, a los 39,5 segundos, justo despues de que Windows
-rearrancara el dispositivo 8086:9d61. Duro poquisimo:
+La v60 trae un segundo driver, muy pequeno y muy aburrido, que no existia:
+elanown.sys. No lee el touchpad, no mueve el puntero, no toca ni un registro.
+Lo unico que hace es quedarse con el dispositivo 8086:9d61 del que cuelga el
+panel.
 
-    39.516  PCI command 0x0000, BAR0 0xfe022004
-    39.517  PM capability at 0x80, PMCSR 0x000b        <- estaba en D3hot
-    39.527  PCI power state D0 -> D0, PMCSR now 0x0008
-    39.527  LPSS resets 0x204: 0x00000000 -> 0x00000007, caps 0x2fc = 1
-    39.527  DesignWare type 0x44570140 ... tx fifo 64, rx fifo 64
-    39.527  IC_CON 0x00000063 ...
-    39.591  0x15 reg16 le+stop -> 1e 00 00 01 64 01 ...  (descriptor HID)
+Y eso, que parece nada, es justo lo que faltaba.
+
+Por que
+---------------------------------------------------------------------------
+El bloque I2C despierta y se vuelve a apagar en unos cien milisegundos. En el
+log 39 se ve de libro:
+
+    39.527  LPSS resets 0x204 ... caps 0x2fc = 1
+    39.527  DesignWare type 0x44570140 ...
+    39.591  0x15 reg16 le+stop -> 1e 00 00 01 64 01 ...   (el descriptor)
     39.726  TX FIFO timeout at byte 0 of 11, TXFLR 0 RXFLR 0
 
-De ahi salen tres cosas.
+Ciento treinta y cinco milisegundos entre la ultima lectura buena y el primer
+fallo. No hay nada atascado: el bloque se queda sin corriente en mitad de la
+conversacion. Y se queda sin corriente porque, en Windows 7, ese dispositivo
+NO TIENE DRIVER: nadie lo ha reclamado, no hay dueno de su energia, y la
+plataforma lo apaga en cuanto se queda quieto. Da igual lo que escriba el
+driver del touchpad: pierde la carrera contra el apagon, siempre.
 
-1) LA VENTANA. Entre las 39.591, que es la ultima lectura buena, y las 39.726,
-   que es el primer fallo, hay 135 milisegundos. En ese hueco el bloque se
-   apago otra vez. O sea que el diagnostico de la v58 ("el controlador tiene
-   el FIFO de transmision atascado") estaba mal: no hay nada atascado, hay un
-   bloque que se apaga a mitad de la conversacion. TXFLR 0, RXFLR 0 y todos
-   los registros a cero son el bloque SIN CORRIENTE, no un FIFO lleno.
+Lo unico que alguna vez lo ha despertado es que Windows rearranque el
+dispositivo (quitarle memoria y bus master y devolverselo desde Plug and Play),
+que es lo que paso a las 39.52 del log 39. Y eso solo dura un momento.
 
-2) EL DISPARADOR. Lo unico que lo ha despertado nunca es que Windows rearranque
-   el dispositivo: quitarle memoria y bus master, y devolverselo desde Plug and
-   Play. El ciclo que hace el driver por su cuenta, que encuentra el bloque
-   "already in D0" y PMCSR 0x0008, no lo despierta jamas. El resto del log es
-   la prueba: 42.13, 44.33, 46.53, 48.73... siempre lo mismo, y caps 0x2fc = 0.
-
-3) Y ADEMAS, UN FALLO QUE NO ERA DEL HARDWARE. En el camino muerto el log decia
-
-       settings in force: sensitivity 0, smooth 0, natural 0, right zone 0,
-       tap 0..0 ms ...
-
-   Todo a cero. Los valores por defecto se ponian dentro de la rutina de
-   arranque, y el camino muerto no pasa por ahi. Consecuencia: si el bloque
-   hubiera llegado a arrancar por esa via, el puntero se habria movido
-   dx * 0, o sea nada. Ahi esta el "no se mueve el puntero" de casi todas
-   estas semanas: no era solo el bloque.
-
-Que cambia la v59
+Que hace el dueno
 ---------------------------------------------------------------------------
-1) LOS VALORES POR DEFECTO, EN TODOS LOS CAMINOS. Ahora se ponen al arrancar,
-   al recuperar y en el camino muerto: sensitivity 65, smooth 40, natural 1,
-   zona derecha 50, toque de 45 a 320 ms, y el resto como estaba.
+Se instala con el instalador de siempre, con pnputil, y se ata al 8086:9d61.
+A partir de ahi:
 
-2) SI EL MODO NO ENTRA, SE REINTENTA. Se limpia el bus y se vuelve a pedir
-   hasta tres veces seguidas, con 20 ms entre intento e intento, en lugar de
-   rendirse a la primera.
+- el bloque pasa a estar en D0 y ahi se queda, porque quien decide su energia
+  es el driver nuevo y el driver nuevo no pide nunca D1, D2 ni D3
+- sigue apagandose al suspender el equipo y sigue volviendo al reanudar, que
+  eso lo manda Windows y el dueno lo deja pasar tal cual
+- no reclama memoria, ni interrupciones, ni hilos: no puede pelearse con
+  elan1200.sys, que sigue haciendo su trabajo igual que ayer
+- si no se instala, o si se quita, todo funciona como hasta ahora. No hay
+  dependencia en ninguna direccion: el que lee el panel no sabe que existe
 
-3) EL CICLO DE PCI ESPERA DE VERDAD. Antes eran 100 ms de espera activa en
-   D3hot; ahora se duerme 1,2 segundos, y al volver se devuelve primero la
-   memoria y despues la corriente, que es el orden exacto en el que funciono
-   a las 39.52. Es una espera dormida: el equipo no se nota.
+En el log, cuando este, saldra al arrancar:
 
-4) LA REANUDACION SE RECONOCE EN EL ACTO. El bucle de sondeo tiene que latir
-   cada 10 ms; si el reloj del sistema salta mas de 1,5 s, es que el equipo ha
-   dormido. Entonces no se espera a que falle ninguna lectura: el bloque pasa
-   al hilo de ajustes en ese mismo instante, que es justo cuando esta en D3hot
-   y dispuesto a despertar. En el log saldra
+    ELAN1200OWN: v60: the device is ours, it stays in D0 and nobody switches
+    it off
+    ELAN1200OWN: v60: awake again, the block is kept on from now on
+
+Y lo que de verdad importa, un poco despues:
+
+    ELAN1200: DesignWare type 0x44570140 ...
+    ELAN1200: touchpad mode -> 0x00000000
+    ELAN1200: hardware is up: touchpad mode set
+    ELAN1200: polling every 10 ms (controller mode)
+
+Lo de la v59, que sigue
+---------------------------------------------------------------------------
+1) LOS VALORES POR DEFECTO, EN TODOS LOS CAMINOS. En el log 39 salia
+   "settings in force: sensitivity 0, smooth 0, natural 0 ...". Los valores por
+   defecto se ponian dentro de la rutina de arranque y el camino muerto no
+   pasa por ahi, asi que si el bloque hubiera llegado a arrancar el puntero se
+   habria movido dx * 0. Ya se ponen siempre.
+
+2) SI EL MODO NO ENTRA, SE REINTENTA: se limpia el bus y se vuelve a pedir
+   hasta tres veces, con 20 ms entre intento e intento.
+
+3) EL CICLO DE PCI ESPERA DE VERDAD: 1,2 segundos dormidos en D3hot en lugar
+   de 100 ms de espera activa, y al volver primero la memoria y despues la
+   corriente, que es el orden en el que funciono a las 39.52.
+
+4) LA REANUDACION SE RECONOCE EN EL ACTO: si el reloj del sistema salta mas de
+   1,5 s, el equipo ha dormido, y el bloque pasa al hilo de ajustes en ese
+   mismo instante en lugar de esperar a que falle una lectura. En el log:
 
        the machine was asleep for 41230 ms: handing the block to the settings thread
 
-5) EL AVISO A PLUG AND PLAY, ANTES Y MAS VECES. Se da en el intento 5 y luego
-   cada 30. Es lo unico que alguna vez ha despertado el bloque.
+5) EL AVISO A PLUG AND PLAY, EN EL INTENTO 5 Y LUEGO CADA 30. Es lo unico que
+   ha despertado el bloque alguna vez.
 
-6) EL BANNER dice "lo intentara otra vez cada 2 segundos, media hora", asi que
-   en el log se ve a la primera que version esta puesta.
-
-Que tiene que salir en el log si el bloque vuelve
+Como se pone
 ---------------------------------------------------------------------------
-    --- hardware attempt N ---
-    recovery: command 0x0006, BAR0 ...
-    DesignWare type 0x44570140 ...
-    touchpad mode -> 0x00000000
-    hardware is up: touchpad mode set
-    polling every 10 ms (controller mode)
-    y el puntero moviendose
+La via corta: ejecuta INSTALAR.bat, que ahora hace una cosa mas (darle dueno al
+bloque) y sigue comprobando el hash de cada fichero. Reinicia al final.
 
-Si sale "TX FIFO timeout at byte 0 ... the controller is stuck" otra vez, con
-TXFLR 0, y despues de eso todo a cero, es la ventana de 100 ms y no hay nada
-que arreglar por registros.
+La via de las pruebas, con log: ejecuta 1-instalar-y-arrancar.bat, que pone
+elan1200-diag.sys, y luego instala el dueno a mano una sola vez:
 
-Lo que de verdad hace falta, y por que
----------------------------------------------------------------------------
-Con estos datos, el problema ya no es de registros: es que NADIE SE HA QUEDADO
-CON EL DISPOSITIVO. El bloque 8086:9d61 no tiene driver en Windows 7, y la
-plataforma lo apaga en cuanto se queda quieto. Cualquier cosa que escriba el
-driver pierde la carrera contra ese apagado.
+    pnputil -i -a elanown.inf
 
-La solucion es un driver pequeno que se quede con ese dispositivo y no haga
-nada: ni memoria, ni hilos, ni registros. Solo existir, para que sea el dueno y
-Windows lo encienda al reanudar y no lo deje apagar. El resto (este driver, el
-que lee el panel) se queda igual, como esta ahora.
+Ojo con una cosa: el paquete del dueno se queda en la tienda de drivers y, si
+Windows no lo acepta, lo dice en pantalla con la razon. Si eso pasa, el
+touchpad sigue funcionando como hasta ahora y no se rompe nada; manda lo que
+salga.
 
-Antes de montarlo, la prueba de los 30 segundos, que ya no tiene excusa:
+Para quitarlo todo: DESINSTALAR.bat, que ahora tambien quita el paquete del
+dueno y el .sys nuevo.
 
-    1) Arranca el equipo y espera a que el log diga "not up yet".
-    2) Administrador de dispositivos -> ver -> Mostrar dispositivos ocultos.
-    3) Busca 8086:9D61 (o "Dispositivo desconocido" del bus Intel I2C).
-    4) Boton derecho -> Deshabilitar. Espera 5 segundos.
-    5) Boton derecho -> Habilitar. Espera 10 segundos.
-    6) Mira el log: si el touchpad vuelve aunque sea un momento, esta
-       confirmado, y la v60 es el driver dueno.
-
-Si en el paso 3 no aparece nada con ese nombre, dimelo y te digo como buscarlo
-por el identificador de hardware.
+El fichero elanown.inf NO lleva catalogo. Se instala con el modo de prueba
+activo, igual que el otro, y el .sys va firmado con el mismo certificado de
+pruebas.
 
 Lo de la v57, que sigue
 ---------------------------------------------------------------------------
@@ -116,9 +111,3 @@ Lo de la v57, que sigue
   dedo hasta que se levanten todos (clave PairSpread, 50 por defecto)
 - tres lecturas fallidas y se deja de leer
 - la etapa 5 de la v27 ya no revierte el modo touchpad
-
-Como se pone
----------------------------------------------------------------------------
-Copia el .sys nuevo encima del viejo (o usa INSTALAR.bat) y reinicia. Esta
-version no necesita desinstalar nada: el .sys es el mismo nombre y la misma
-firma.

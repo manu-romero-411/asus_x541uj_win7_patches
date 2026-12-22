@@ -13,6 +13,8 @@ Concretamente en la carpeta i2c-driver/ de la rama main:
     i2c-driver/driver/elan1200.c      el driver
     i2c-driver/driver/elan1200.h
     i2c-driver/driver/dwi2c.c         el controlador I2C DesignWare
+    i2c-driver/driver/elanown.c       el dueno del bloque (v60)
+    i2c-driver/driver/elanown.inf     su instalador
     i2c-driver/driver/pio_x64.s
     i2c-driver/driver/build-linux.sh  la compilacion cruzada
 
