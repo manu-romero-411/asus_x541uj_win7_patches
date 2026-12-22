@@ -287,6 +287,13 @@ ElanI2cTransfer(
     );
 
 NTSTATUS
+ElanReadInput(
+    _Inout_ PELAN1200_DEVICE Device,
+    _Out_writes_bytes_(Length) PUCHAR Buffer,
+    _In_ ULONG Length
+    );
+
+NTSTATUS
 ElanReadRegister(
     _Inout_ PELAN1200_DEVICE Device,
     _In_ USHORT Register,

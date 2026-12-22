@@ -682,6 +682,26 @@ ElanProbeAddresses(
     return STATUS_DEVICE_NOT_CONNECTED;
 }
 
+/* HID over I2C gives the input report on a bare read: the transaction is the
+ * pad address, a read bit, and the bytes. No register address goes in front.
+ * The trace of a working Linux session says exactly that - 987 reads of 16
+ * bytes on address 0x15 in eight seconds, all of them flagged as reads, and
+ * not one write. Every input read our driver made until now started by
+ * writing a two byte register address, which is the right way to reach the
+ * command and data registers and the wrong way to collect input reports: the
+ * pad answers with one report and then goes quiet, which is what we have been
+ * seeing since v17.
+ */
+NTSTATUS
+ElanReadInput(
+    _Inout_ PELAN1200_DEVICE Device,
+    _Out_writes_bytes_(Length) PUCHAR Buffer,
+    _In_ ULONG Length
+    )
+{
+    return ElanI2cTransfer(Device, NULL, 0, Buffer, Length);
+}
+
 NTSTATUS
 ElanReadRegister(
     _Inout_ PELAN1200_DEVICE Device,

@@ -96,7 +96,7 @@ ElanProbeBurst(
     {
         RtlZeroMemory(buffer, sizeof(buffer));
 
-        status = ElanReadRegister(Device, ELAN_INPUT_REG, buffer, sizeof(buffer));
+        status = ElanReadInput(Device, buffer, sizeof(buffer));
         if (!NT_SUCCESS(status))
         {
             DbgPrint("ELAN1200: %s read %lu failed 0x%08lx\n", Label, i, status);
@@ -163,7 +163,7 @@ ElanBurstReads(
     {
         RtlZeroMemory(buffer, sizeof(buffer));
 
-        status = ElanReadRegister(Device, ELAN_INPUT_REG, buffer, sizeof(buffer));
+        status = ElanReadInput(Device, buffer, sizeof(buffer));
         if (!NT_SUCCESS(status))
         {
             continue;
@@ -673,7 +673,7 @@ ElanReadInputReport(
 
     RtlZeroMemory(buffer, sizeof(buffer));
 
-    status = ElanReadRegister(Device, ELAN_INPUT_REG, buffer, sizeof(buffer));
+    status = ElanReadInput(Device, buffer, sizeof(buffer));
     if (!NT_SUCCESS(status))
     {
         /* Silent failures hid a whole session of nothing at all in v13. */
