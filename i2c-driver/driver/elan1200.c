@@ -127,6 +127,10 @@ ElanProbeBurst(
         {
             InterlockedIncrement(&Device->TouchReports);
         }
+        else if (buffer[2] == ELAN_REPORT_MOUSE)
+        {
+            InterlockedIncrement(&Device->MouseReports);
+        }
 
         if (DelayMs != 0)
         {
@@ -135,9 +139,9 @@ ElanProbeBurst(
     }
 
     DbgPrint("ELAN1200: %s: %lu reads, %lu distinct frames, id 0x%02x,"
-             " %ld touch reports so far\n",
+             " %ld mouse / %ld touch so far\n",
              Label, good, distinct, Device->LastReportId,
-             Device->TouchReports);
+             Device->MouseReports, Device->TouchReports);
     return good;
 }
 
@@ -937,36 +941,63 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v26: the configuration finally matches Linux, so try a fresh touch
-     * v25 fixed the width and it shows: the switch report now stores 03
-     * (stored 0x05 -> 05 00 05 03 00) and the pad keeps streaming mouse
-     * reports with movement while 0x05 and 0x07 are written. But the moment
-     * the mode becomes 03 the stream freezes again: two hundred reads, one
-     * frame. Configuration, then, is not the difference any more. With mode
-     * 03, switches 03 and button type 00, the pad here says nothing, and the
-     * same values on Linux produce a hundred and twenty reports a second.
+    /* --- v27: refuse to measure a pad that is already wedged ---
+     * v26 measured nothing, and the log says why in its very first line:
+     * stage 0, before any write of this run, returned 05 00 05 03 00 - the
+     * switch report written by the previous run, still latched, and not one
+     * mouse report in thirty reads. The machine had booted twelve seconds
+     * earlier. So a reboot does not clear this pad: it keeps its state across
+     * one, surface switch and all, and only loses power when the laptop is
+     * switched off. Every round that starts without a real shutdown is
+     * therefore measuring a wedged pad and telling us nothing.
      *
-     * What has never been tried is touching the pad after the switch rather
-     * than before it. A digitizer that reports on contact changes has nothing
-     * to say about a finger that was already down when the mode changed, and
-     * every round so far had the finger down first. So this one configures,
-     * then reads for eight seconds while the finger is lifted and put back
-     * down several times.
+     * This round opens with a gate. It reads what the pad has stored, then
+     * reads thirty times; if not a single mouse report comes back, the pad is
+     * wedged and the driver writes nothing at all, because everything after
+     * that point would be noise. If the gate passes, the round finally asks
+     * the question v26 was meant to ask: does a digitizer that reports on
+     * contact changes need a finger that arrives after the mode change.
      */
     {
         UCHAR mode[2];
         UCHAR switches[2];
         UCHAR buttonType[2];
+        BOOLEAN healthy;
 
         Device->TouchReports = 0;
+        Device->MouseReports = 0;
 
-        DbgPrint("ELAN1200: --- v26 stage 0: power, mouse expected ---\n");
+        DbgPrint("ELAN1200: --- v27 entry state, read only ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
+                                 HIDI2C_TYPE_FEATURE, 0x03);
+        ElanDelayMs(60);
+        ElanReadCommandResponse(Device, "  stored 0x03 on entry");
+        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
+                                 HIDI2C_TYPE_FEATURE, 0x05);
+        ElanDelayMs(60);
+        ElanReadCommandResponse(Device, "  stored 0x05 on entry");
+
+        DbgPrint("ELAN1200: --- v27 gate: is the pad alive at all? ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
         ElanDelayMs(100);
-        ElanProbeBurst(Device, 30, 20, "stage 0 mouse");
+        ElanProbeBurst(Device, 30, 20, "gate");
 
-        DbgPrint("ELAN1200: --- v26 stage 1: full configuration, eight seconds ---\n");
+        healthy = (BOOLEAN)(Device->MouseReports != 0);
+
+        if (!healthy)
+        {
+            DbgPrint("ELAN1200: ============================================\n");
+            DbgPrint("ELAN1200: PAD ATASCADO: ni un informe de raton en 30 lecturas\n");
+            DbgPrint("ELAN1200: APAGA EL EQUIPO (apagar, no reiniciar), espera\n");
+            DbgPrint("ELAN1200: unos segundos y enciende antes de repetir\n");
+            DbgPrint("ELAN1200: No se ha escrito NADA, el panel esta como estaba\n");
+            DbgPrint("ELAN1200: ============================================\n");
+            DbgPrint("ELAN1200: --- verdict: pad already wedged, nothing tried ---\n");
+            return STATUS_SUCCESS;
+        }
+
+        DbgPrint("ELAN1200: --- v27 stage 1: configure, then tap the pad for 8 s ---\n");
         switches[0] = 0x03;
         switches[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
@@ -983,23 +1014,30 @@ ElanBringUp(
         mode[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
         DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) -> 0x%08lx\n", status);
-        DbgPrint("ELAN1200: LEVANTA EL DEDO Y VUELVE A TOCAR, VARIAS VECES\n");
+        DbgPrint("ELAN1200: TOCA EL PANEL: apoyar, mover, levantar, repetir\n");
         ElanDelayMs(100);
-
-        ElanProbeBurst(Device, 400, 20, "stage 1 touchpad, tap the pad");
-
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x03);
-        ElanDelayMs(60);
-        ElanReadCommandResponse(Device, "  stored 0x03 (want 03 00)");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x05);
-        ElanDelayMs(60);
-        ElanReadCommandResponse(Device, "  stored 0x05 (want 03)");
+        ElanProbeBurst(Device, 400, 20, "stage 1 touchpad, tapping");
 
         if (Device->TouchReports == 0)
         {
-            DbgPrint("ELAN1200: --- v26 stage 2: sleep and wake, keep tapping ---\n");
+            DbgPrint("ELAN1200: --- v27 stage 2: same but reading flat out ---\n");
+            ElanProbeBurst(Device, 400, 0, "stage 2 tight loop");
+        }
+
+        if (Device->TouchReports == 0)
+        {
+            DbgPrint("ELAN1200: --- v27 stage 3: input mode 02, the touchscreen one ---\n");
+            mode[0] = 0x02;
+            mode[1] = 0x00;
+            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+            DbgPrint("ELAN1200: SET_REPORT(0x03 = 02 00) -> 0x%08lx\n", status);
+            ElanDelayMs(100);
+            ElanProbeBurst(Device, 200, 20, "stage 3 mode 2");
+        }
+
+        if (Device->TouchReports == 0)
+        {
+            DbgPrint("ELAN1200: --- v27 stage 4: sleep and wake, keep tapping ---\n");
             status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                      HIDI2C_TYPE_NONE, HIDI2C_POWER_SLEEP);
             ElanDelayMs(300);
@@ -1007,10 +1045,14 @@ ElanBringUp(
                                      HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
             DbgPrint("ELAN1200: sleep and wake -> 0x%08lx\n", status);
             ElanDelayMs(200);
-            ElanProbeBurst(Device, 150, 20, "stage 2 after sleep");
+            mode[0] = 0x03;
+            mode[1] = 0x00;
+            ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
+            ElanDelayMs(100);
+            ElanProbeBurst(Device, 150, 20, "stage 4 after sleep");
         }
 
-        DbgPrint("ELAN1200: --- v26 stage 3: back to mouse, leave it usable ---\n");
+        DbgPrint("ELAN1200: --- v27 stage 5: back to mouse, leave it usable ---\n");
         mode[0] = 0x00;
         mode[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
@@ -1021,10 +1063,11 @@ ElanBringUp(
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
         DbgPrint("ELAN1200: SET_REPORT(0x05 = 00 00) -> 0x%08lx\n", status);
         ElanDelayMs(80);
-        ElanProbeBurst(Device, 30, 20, "stage 3 back to mouse");
+        ElanProbeBurst(Device, 40, 20, "stage 5 back to mouse");
 
         DbgPrint("ELAN1200: --- verdict: %ld touch reports ---\n",
                  Device->TouchReports);
+        return STATUS_SUCCESS;
     }
 
     /* --- M3: interrupt, or the polling fallback ---

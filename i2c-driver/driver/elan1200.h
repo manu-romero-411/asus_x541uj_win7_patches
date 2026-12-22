@@ -87,6 +87,7 @@
  * carrying 0x0d can only be an answer to a command, never a finger position.
  */
 #define ELAN_REPORT_TOUCH       0x0004
+#define ELAN_REPORT_MOUSE       0x01
 #define ELAN_REPORT_FEATURE_0D  0x000D
 #define ELAN_RESPONSE_BUF       16
 
@@ -212,6 +213,7 @@ typedef struct _ELAN1200_DEVICE
     ULONG               LastReportId;
     ULONG               ReportChanges;
     volatile LONG       TouchReports;
+    volatile LONG       MouseReports;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */
