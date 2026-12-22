@@ -516,19 +516,30 @@ ElanReadInputReport(
     length = (USHORT)(buffer[0] | (buffer[1] << 8));
     if (length < 3 || length > sizeof(buffer))
     {
+        if (Device->ReportCount < 5)
+        {
+            DbgPrint("ELAN1200: odd input frame len=%u raw %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                     length, buffer[0], buffer[1], buffer[2], buffer[3],
+                     buffer[4], buffer[5], buffer[6], buffer[7]);
+        }
         return;     /* padding frame or transient */
     }
 
     Device->LastReportId = buffer[2];
     RtlCopyMemory(Device->LastReport, buffer, sizeof(buffer));
 
-    if ((InterlockedIncrement(&Device->ReportCount) % 50) == 1)
+    InterlockedIncrement(&Device->ReportCount);
+
+    if (Device->ReportCount <= 20 || (Device->ReportCount % 200) == 0)
     {
         DbgPrint("ELAN1200: irq=%ld reports=%ld id=0x%02x len=%u"
-                 " data=%02x %02x %02x %02x %02x %02x %02x %02x\n",
+                 " data=%02x %02x %02x %02x %02x %02x %02x %02x"
+                 " | raw %02x %02x %02x %02x %02x %02x\n",
                  Device->IrqCount, Device->ReportCount, buffer[2], length,
                  buffer[2], buffer[3], buffer[4], buffer[5],
-                 buffer[6], buffer[7], buffer[8], buffer[9]);
+                 buffer[6], buffer[7], buffer[8], buffer[9],
+                 buffer[10], buffer[11], buffer[12], buffer[13],
+                 buffer[14], buffer[15]);
     }
 }
 
@@ -739,11 +750,21 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- power the pad on and reset it --- */
-    ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, TRUE, HIDI2C_POWER_ON);
-    ElanDelayMs(100);
-    ElanSendCommand(Device, HIDI2C_CMD_RESET, FALSE, 0);
-    ElanDelayMs(200);
+    /* --- power the pad on ---
+     * Only SET_POWER, and with the full command header. The reset that used to
+     * follow was sent with a two-byte header, which leaves the report id field
+     * of the command register holding whatever was there before: the pad spent
+     * the rest of the session answering a command nobody had asked for.
+     */
+    {
+        UCHAR powerState = HIDI2C_POWER_ON;
+
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, 0,
+                                 &powerState, sizeof(powerState));
+        DbgPrint("ELAN1200: SET_POWER(power on) -> 0x%08lx\n", status);
+        ElanDelayMs(100);
+        ElanReadCommandResponse(Device, "SET_POWER");
+    }
 
     /* --- M3: interrupt, or the polling fallback ---
      * In controller mode the pad's data-ready line is a GPIO, not a PCI

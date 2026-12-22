@@ -194,6 +194,21 @@ typedef struct _ELAN1200_DEVICE
 } ELAN1200_DEVICE, *PELAN1200_DEVICE;
 
 /* --- dwi2c.c --- */
+NTSTATUS
+ElanSendCommand(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ USHORT Opcode,
+    _In_ USHORT ReportId,
+    PUCHAR Data,
+    _In_ ULONG DataLength
+    );
+
+VOID
+ElanReadCommandResponse(
+    _Inout_ PELAN1200_DEVICE Device,
+    const char *What
+    );
+
 VOID
 ElanScanBus(
     _Inout_ PELAN1200_DEVICE Device
@@ -247,14 +262,6 @@ ElanWriteRegister(
     _In_ USHORT Register,
     _In_reads_bytes_(Length) PUCHAR Buffer,
     _In_ ULONG Length
-    );
-
-NTSTATUS
-ElanSendCommand(
-    _Inout_ PELAN1200_DEVICE Device,
-    _In_ USHORT Opcode,
-    _In_ BOOLEAN HasParameter,
-    _In_ USHORT Parameter
     );
 
 /* --- elan1200.c --- */

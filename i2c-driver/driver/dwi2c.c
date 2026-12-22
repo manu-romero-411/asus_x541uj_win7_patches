@@ -761,24 +761,64 @@ NTSTATUS
 ElanSendCommand(
     _Inout_ PELAN1200_DEVICE Device,
     _In_ USHORT Opcode,
-    _In_ BOOLEAN HasParameter,
-    _In_ USHORT Parameter
+    _In_ USHORT ReportId,
+    PUCHAR Data,
+    _In_ ULONG DataLength
     )
 {
-    UCHAR value[2];
+    /* HID over I2C, command register: opcode (2 bytes) + report id (2 bytes).
+     * Writing only the two opcode bytes leaves the report id field with
+     * whatever the device had there, and the pad then answers a command for a
+     * report nobody asked about.
+     */
+    UCHAR header[4];
     NTSTATUS status;
 
-    value[0] = (UCHAR)(Opcode & 0xFF);
-    value[1] = (UCHAR)(Opcode >> 8);
+    header[0] = (UCHAR)(Opcode & 0xFF);
+    header[1] = (UCHAR)(Opcode >> 8);
+    header[2] = (UCHAR)(ReportId & 0xFF);
+    header[3] = (UCHAR)(ReportId >> 8);
 
-    status = ElanWriteRegister(Device, ELAN_COMMAND_REG, value, sizeof(value));
-    if (!NT_SUCCESS(status) || !HasParameter)
+    status = ElanWriteRegister(Device, ELAN_COMMAND_REG, header, sizeof(header));
+    if (!NT_SUCCESS(status))
     {
         return status;
     }
 
-    value[0] = (UCHAR)(Parameter & 0xFF);
-    value[1] = (UCHAR)(Parameter >> 8);
+    if (DataLength != 0 && Data != NULL)
+    {
+        status = ElanWriteRegister(Device, ELAN_DATA_REG, Data, DataLength);
+    }
 
-    return ElanWriteRegister(Device, ELAN_DATA_REG, value, sizeof(value));
+    return status;
+}
+
+/* Whatever the pad answered to the last command lands in the data register,
+ * prefixed, like input reports, with its own two-byte length.
+ */
+VOID
+ElanReadCommandResponse(
+    _Inout_ PELAN1200_DEVICE Device,
+    const char *What
+    )
+{
+    UCHAR buffer[16];
+    USHORT length;
+    NTSTATUS status;
+
+    RtlZeroMemory(buffer, sizeof(buffer));
+
+    status = ElanReadRegister(Device, ELAN_DATA_REG, buffer, sizeof(buffer));
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: %s -> no response (0x%08lx)\n", What, status);
+        return;
+    }
+
+    length = (USHORT)(buffer[0] | (buffer[1] << 8));
+
+    DbgPrint("ELAN1200: %s -> len %u: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+             What, length,
+             buffer[2], buffer[3], buffer[4], buffer[5],
+             buffer[6], buffer[7], buffer[8], buffer[9]);
 }
