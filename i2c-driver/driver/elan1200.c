@@ -38,6 +38,51 @@ ElanPower(
     _In_ PIRP Irp
     );
 
+/* Declared here because none of the headers we build against carry them.
+ * All of these are exported by ntoskrnl and have been since Windows 2000.
+ */
+NTKERNELAPI
+NTSTATUS
+ObReferenceObjectByName(
+    _In_ PUNICODE_STRING ObjectName,
+    _In_ ULONG Attributes,
+    PVOID PassedAccessState,
+    ACCESS_MASK DesiredAccess,
+    _In_ PVOID ObjectType,
+    _In_ KPROCESSOR_MODE AccessMode,
+    PVOID ParseContext,
+    _Out_ PVOID *Object
+    );
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwOpenDirectoryObject(
+    _Out_ PHANDLE DirectoryHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes
+    );
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwQueryDirectoryObject(
+    _In_ HANDLE DirectoryHandle,
+    PVOID Buffer,
+    _In_ ULONG Length,
+    _In_ BOOLEAN ReturnSingleEntry,
+    _In_ BOOLEAN RestartScan,
+    _Inout_ PULONG Context,
+    PULONG ReturnLength
+    );
+
+typedef struct _ELAN_DIRECTORY_INFORMATION {
+    UNICODE_STRING Name;
+    UNICODE_STRING TypeName;
+} ELAN_DIRECTORY_INFORMATION, *PELAN_DIRECTORY_INFORMATION;
+
+#define ELAN_DIRECTORY_QUERY 0x0001
+
 /* Lives in ntifs.h, which a WDM-only build does not include. The routine has
  * been exported by ntoskrnl since Windows 2000.
  */
@@ -710,6 +755,60 @@ ElanProbeRange(
     return (BOOLEAN)(MmIsAddressValid(start) && MmIsAddressValid(end));
 }
 
+/* A name that has any business being in the mouse path. Used to keep the
+ * whole-system sweep from ever calling into an unrelated driver that happens
+ * to hold two pointers that look plausible.
+ */
+static BOOLEAN
+ElanLooksInputDriver(
+    _In_ PUNICODE_STRING DriverName
+    )
+{
+    static const char *Keywords[] = {
+        "mou", "i8042", "hid", "termdd", "rdp", "elan", "syn", "touch", "kbd"
+    };
+    char name[64];
+    ULONG i;
+    ULONG c;
+    ULONG length;
+
+    if (DriverName->Buffer == NULL || DriverName->Length == 0)
+    {
+        return FALSE;
+    }
+
+    length = DriverName->Length / sizeof(WCHAR);
+    if (length > sizeof(name) - 1)
+    {
+        length = sizeof(name) - 1;
+    }
+    for (i = 0; i < length; i++)
+    {
+        WCHAR ch = DriverName->Buffer[i];
+        name[i] = (char)((ch >= L'A' && ch <= L'Z') ? (ch - L'A' + 'a') : ch);
+    }
+    name[length] = 0;
+
+    for (i = 0; i < sizeof(Keywords) / sizeof(Keywords[0]); i++)
+    {
+        for (c = 0; c + length >= 3 && c < length; c++)
+        {
+            /* plain substring test, no CRT in a driver */
+            ULONG k = 0;
+            while (Keywords[i][k] != 0 && (c + k) < length &&
+                   name[c + k] == Keywords[i][k])
+            {
+                k++;
+            }
+            if (Keywords[i][k] == 0)
+            {
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
 static BOOLEAN
 ElanValidateService(
     _In_ PVOID DeviceCandidate,
@@ -775,7 +874,7 @@ ElanValidateService(
 }
 
 /* Extensions already swept, so one extension is never swept twice. */
-static PVOID g_SweptExtension[8];
+static PVOID g_SweptExtension[192];
 static ULONG g_SweptCount;
 
 static BOOLEAN
@@ -792,7 +891,7 @@ ElanFirstSweep(
             return FALSE;
         }
     }
-    if (g_SweptCount < 8)
+    if (g_SweptCount < 192)
     {
         g_SweptExtension[g_SweptCount++] = Extension;
     }
@@ -853,7 +952,8 @@ ElanSweepExtension(
                          " device %p, service %p\n",
                          Who, offset, first, second);
             }
-            else if (!isMouseClass && *AltDevice == NULL)
+            else if (!isMouseClass && *AltDevice == NULL &&
+                     ElanLooksInputDriver(&driverName))
             {
                 *AltDevice = first;
                 *AltService = second;
@@ -923,6 +1023,106 @@ ElanSweepDriver(
     DbgPrint("ELAN1200: %s has %lu device(s)\n", Who, count);
 }
 
+/* Walks \Driver and sweeps every device of every driver in the system.
+ * The port that answered mouclass is not always reachable by walking down
+ * from PointerClass0 - on this machine the bottom of that stack is a PnP
+ * manager PDO - so the only honest answer is to look everywhere.
+ */
+static VOID
+ElanSweepSystem(
+    _Inout_ PVOID *BestDevice,
+    _Inout_ PVOID *BestService,
+    _Inout_ PVOID *AltDevice,
+    _Inout_ PVOID *AltService
+    )
+{
+    UNICODE_STRING typeName;
+    UNICODE_STRING directoryName;
+    POBJECT_TYPE *objectTypePointer;
+    POBJECT_TYPE driverType;
+    OBJECT_ATTRIBUTES attributes;
+    HANDLE directory = NULL;
+    UCHAR buffer[512];
+    PELAN_DIRECTORY_INFORMATION entry = (PELAN_DIRECTORY_INFORMATION)buffer;
+    ULONG context = 0;
+    ULONG returned;
+    ULONG drivers = 0;
+    WCHAR fullName[128];
+    UNICODE_STRING full;
+    NTSTATUS status;
+
+    RtlInitUnicodeString(&typeName, L"IoDriverObjectType");
+    objectTypePointer = (POBJECT_TYPE *)MmGetSystemRoutineAddress(&typeName);
+    if (objectTypePointer == NULL || *objectTypePointer == NULL)
+    {
+        DbgPrint("ELAN1200: IoDriverObjectType not found, no system sweep\n");
+        return;
+    }
+    driverType = *objectTypePointer;
+
+    RtlInitUnicodeString(&directoryName, L"\\Driver");
+    InitializeObjectAttributes(&attributes, &directoryName,
+                               OBJ_CASE_INSENSITIVE, NULL, NULL);
+
+    status = ZwOpenDirectoryObject(&directory, ELAN_DIRECTORY_QUERY, &attributes);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: cannot open \\Driver 0x%08lx, no system sweep\n", status);
+        return;
+    }
+
+    full.Buffer = fullName;
+    full.MaximumLength = sizeof(fullName);
+
+    for (;;)
+    {
+        PDRIVER_OBJECT driver;
+
+        status = ZwQueryDirectoryObject(directory, buffer, sizeof(buffer),
+                                        TRUE, FALSE, &context, &returned);
+        if (!NT_SUCCESS(status))
+        {
+            break;      /* STATUS_NO_MORE_ENTRIES, or the end of the road */
+        }
+
+        if (entry->Name.Buffer == NULL || entry->Name.Length == 0 ||
+            entry->Name.Length > 120)
+        {
+            continue;
+        }
+
+        RtlCopyMemory(&fullName[8], entry->Name.Buffer, entry->Name.Length);
+        RtlCopyMemory(fullName, L"\\Driver\\", 16);
+        full.Length = (USHORT)(entry->Name.Length + 16);
+
+        status = ObReferenceObjectByName(&full, OBJ_CASE_INSENSITIVE, NULL, 0,
+                                         driverType, KernelMode, NULL,
+                                         (PVOID *)&driver);
+        if (!NT_SUCCESS(status))
+        {
+            continue;
+        }
+
+        if (ElanProbeRange(driver, sizeof(DRIVER_OBJECT)) &&
+            driver->Type == IO_TYPE_DRIVER)
+        {
+            drivers++;
+            ElanSweepDriver(driver, "a system driver",
+                            BestDevice, BestService, AltDevice, AltService);
+        }
+
+        ObDereferenceObject(driver);
+
+        if (*BestDevice != NULL)
+        {
+            break;      /* found the real thing, no need to keep looking */
+        }
+    }
+
+    ZwClose(directory);
+    DbgPrint("ELAN1200: system sweep looked at %lu drivers\n", drivers);
+}
+
 static NTSTATUS
 ElanConnectMouseClass(
     _Inout_ PELAN1200_DEVICE Device
@@ -980,8 +1180,15 @@ ElanConnectMouseClass(
 
     ElanSweepDriver(classDevice->DriverObject, "the class driver",
                     &bestDevice, &bestService, &altDevice, &altService);
-    ElanSweepDriver(baseDevice->DriverObject, "the port driver",
-                    &bestDevice, &bestService, &altDevice, &altService);
+
+    /* The port that answered mouclass is somewhere below it, and the bottom
+     * of this stack is a PnP manager PDO, so walking down does not reach it.
+     * Sweep everything instead.
+     */
+    if (bestDevice == NULL)
+    {
+        ElanSweepSystem(&bestDevice, &bestService, &altDevice, &altService);
+    }
 
     if (baseDevice != classDevice)
     {
