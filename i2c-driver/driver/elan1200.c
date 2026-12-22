@@ -765,18 +765,24 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v12: ask the pad for its report protocol ---
-     * The pad now answers commands and streams, but what it streams is report
-     * 0x01: two buttons and relative X/Y deltas, which is the boot mouse
-     * report. Its own report 0x04, the digitizer one with absolute position,
-     * only shows up once the host selects the report protocol. Same order as
-     * the HID over I2C stacks: power on, reset, then SET_PROTOCOL.
+    /* --- v13: choose the report the pad sends ---
+     * From its own report descriptor:
+     *   feature 0x02, one byte: Contact Count Maximum in the low nibble,
+     *                           pad type in the high nibble;
+     *   feature 0x03, two bytes: Input Mode, twice. 0 is mouse, 2 is a
+     *                           touchscreen, 3 is a touchpad;
+     *   input 0x01, eight bytes: buttons and relative X/Y, logical -127..127;
+     *   input 0x04, thirteen bytes: absolute X 0..3200, Y 0..2198.
+     * The pad is currently sending 0x01, so it is in mouse mode. This walks
+     * through the values a touchpad driver would set, and reads the input
+     * register after each one, so the log shows which value switches the pad
+     * to report 0x04.
      */
     {
-        UCHAR para[2];
+        UCHAR contacts[1];
+        UCHAR mode[2];
 
-        para[0] = 0x02;
-        para[1] = 0x02;
+        contacts[0] = 0x15;         /* pad type 1 (touch pad), max 5 contacts */
 
         DbgPrint("ELAN1200: --- step 1: SET_POWER on ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
@@ -797,38 +803,52 @@ ElanBringUp(
         DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
         ElanDelayMs(60);
 
-        DbgPrint("ELAN1200: --- step 4: GET_PROTOCOL ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_PROTOCOL,
+        DbgPrint("ELAN1200: --- baseline ---\n");
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+
+        DbgPrint("ELAN1200: --- step A: feature 0x02 = 15 (5 contacts, pad type 1) ---\n");
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x02, contacts, 1);
+        DbgPrint("ELAN1200: SET_REPORT(0x02) written -> 0x%08lx\n", status);
+        ElanDelayMs(50);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+
+        DbgPrint("ELAN1200: --- step B: input mode 3 3 (touchpad) ---\n");
+        mode[0] = 0x03;
+        mode[1] = 0x03;
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
+        DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 03) written -> 0x%08lx\n", status);
+        ElanDelayMs(50);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+
+        DbgPrint("ELAN1200: --- step C: input mode 2 2 (touchscreen) ---\n");
+        mode[0] = 0x02;
+        mode[1] = 0x02;
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
+        DbgPrint("ELAN1200: SET_REPORT(0x03 = 02 02) written -> 0x%08lx\n", status);
+        ElanDelayMs(50);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+        ElanReadInputReport(Device);
+
+        DbgPrint("ELAN1200: --- step D: reset, then input mode 3 3 again ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+        ElanDelayMs(60);
+        status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
                                  HIDI2C_TYPE_NONE, 0);
-        DbgPrint("ELAN1200: GET_PROTOCOL written -> 0x%08lx\n", status);
+        ElanDelayMs(100);
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+        ElanDelayMs(60);
+        mode[0] = 0x03;
+        mode[1] = 0x03;
+        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2);
+        DbgPrint("ELAN1200: step D done, SET_REPORT -> 0x%08lx\n", status);
         ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "GET_PROTOCOL");
-
-        DbgPrint("ELAN1200: --- step 5: SET_PROTOCOL report ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_SET_PROTOCOL,
-                                 HIDI2C_TYPE_NONE, 1);
-        DbgPrint("ELAN1200: SET_PROTOCOL(1) written -> 0x%08lx\n", status);
-        ElanDelayMs(50);
-
-        DbgPrint("ELAN1200: --- step 6: GET_PROTOCOL again ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_PROTOCOL,
-                                 HIDI2C_TYPE_NONE, 0);
-        DbgPrint("ELAN1200: GET_PROTOCOL written -> 0x%08lx\n", status);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "GET_PROTOCOL");
-
-        DbgPrint("ELAN1200: --- input reads after SET_PROTOCOL ---\n");
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-
-        DbgPrint("ELAN1200: --- step 7: SET_REPORT feature 0x03 = 02 02 ---\n");
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, para, 2);
-        DbgPrint("ELAN1200: SET_REPORT(feature 0x03) written -> 0x%08lx\n", status);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "SET_REPORT(0x03)");
-
-        DbgPrint("ELAN1200: --- input reads after SET_REPORT 0x03 ---\n");
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
