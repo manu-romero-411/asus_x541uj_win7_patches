@@ -760,47 +760,38 @@ ElanWriteRegister(
 NTSTATUS
 ElanSendCommand(
     _Inout_ PELAN1200_DEVICE Device,
-    _In_ USHORT Opcode,
-    _In_ USHORT ReportId,
-    PUCHAR Data,
-    _In_ ULONG DataLength
+    _In_ UCHAR Opcode,
+    _In_ UCHAR ReportType,
+    _In_ UCHAR ReportId
     )
 {
-    /* HID over I2C, command register: opcode (2 bytes) + report id (2 bytes).
-     * Writing only the two opcode bytes leaves the report id field with
-     * whatever the device had there, and the pad then answers a command for a
-     * report nobody asked about.
+    /* One write transaction: command register address, then the command.
+     * The command itself is (report type << 4) | report id, then the opcode,
+     * and a trailing report id byte when it does not fit in four bits.
+     * Sending the opcode as a little-endian 16-bit value, as this driver used
+     * to, makes the pad read report id 8 and opcode 0: nothing it knows.
      */
-    UCHAR header[4];
-    NTSTATUS status;
+    UCHAR frame[2 + 3];
+    ULONG length;
 
-    header[0] = (UCHAR)(Opcode & 0xFF);
-    header[1] = (UCHAR)(Opcode >> 8);
-    header[2] = (UCHAR)(ReportId & 0xFF);
-    header[3] = (UCHAR)(ReportId >> 8);
+    frame[0] = (UCHAR)(ELAN_COMMAND_REG & 0xFF);
+    frame[1] = (UCHAR)(ELAN_COMMAND_REG >> 8);
 
-    status = ElanWriteRegister(Device, ELAN_COMMAND_REG, header, sizeof(header));
-    if (!NT_SUCCESS(status))
+    if (ReportId < 0x0F)
     {
-        return status;
+        frame[2] = (UCHAR)((ReportType << 4) | (ReportId & 0x0F));
+        frame[3] = Opcode;
+        length = 4;
+    }
+    else
+    {
+        frame[2] = (UCHAR)((ReportType << 4) | 0x0F);
+        frame[3] = Opcode;
+        frame[4] = ReportId;
+        length = 5;
     }
 
-    /* The input data of a command goes to the data register behind its own
-     * two-byte length, the same layout the device uses when it answers.
-     */
-    if (DataLength != 0 && Data != NULL && DataLength <= (ELAN_RESPONSE_BUF - 2))
-    {
-        UCHAR payload[ELAN_RESPONSE_BUF];
-
-        payload[0] = (UCHAR)(DataLength & 0xFF);
-        payload[1] = (UCHAR)(DataLength >> 8);
-        RtlCopyMemory(&payload[2], Data, DataLength);
-
-        status = ElanWriteRegister(Device, ELAN_DATA_REG, payload,
-                                   (ULONG)(DataLength + 2));
-    }
-
-    return status;
+    return ElanI2cTransfer(Device, frame, length, NULL, 0);
 }
 
 /* Whatever the pad answered to the last command lands in the data register,

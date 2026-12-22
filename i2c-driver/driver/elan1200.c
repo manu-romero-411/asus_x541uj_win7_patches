@@ -750,34 +750,42 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v10: make the pad talk, and write down everything it says ---
-     * Three input reads as a baseline, then a spec-correct SET_POWER (its input
-     * data goes to the data register behind a two-byte length) with the answer
-     * that comes back, two more input reads, and then a forced GET_REPORT for
-     * the touch report and for the 0x0d feature report. Whichever of these
-     * starts returning bytes that change is the data path.
+    /* --- v11: speak the protocol the pad actually expects ---
+     * Every command is two bytes behind the command register address:
+     * (report type << 4) | report id, then the opcode. SET_POWER carries the
+     * power state in the report id field, and the 60 ms wait after it is not
+     * optional: several of these pads drop the power up request otherwise.
+     * Each step is followed by a look at the data register, so the log says
+     * which one the pad answered.
      */
     {
-        UCHAR powerState = HIDI2C_POWER_ON;
+        DbgPrint("ELAN1200: --- step 1: SET_POWER on ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+        DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
+        ElanDelayMs(60);
 
-        DbgPrint("ELAN1200: --- baseline input reads ---\n");
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-        ElanReadInputReport(Device);
-
-        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER, 0,
-                                 &powerState, sizeof(powerState));
-        DbgPrint("ELAN1200: SET_POWER(power on) -> 0x%08lx\n", status);
+        DbgPrint("ELAN1200: --- step 2: RESET ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
+                                 HIDI2C_TYPE_NONE, 0);
+        DbgPrint("ELAN1200: RESET written -> 0x%08lx\n", status);
         ElanDelayMs(100);
-        ElanReadCommandResponse(Device, "SET_POWER");
+        ElanReadCommandResponse(Device, "RESET");
 
-        DbgPrint("ELAN1200: --- input reads after SET_POWER ---\n");
+        DbgPrint("ELAN1200: --- step 3: SET_POWER on after reset ---\n");
+        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
+                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
+        DbgPrint("ELAN1200: SET_POWER(on) written -> 0x%08lx\n", status);
+        ElanDelayMs(60);
+
+        DbgPrint("ELAN1200: --- input reads after power on ---\n");
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
 
+        DbgPrint("ELAN1200: --- step 4: GET_REPORT input 0x04 ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 ELAN_REPORT_TOUCH, NULL, 0);
-        DbgPrint("ELAN1200: GET_REPORT(0x04) sent -> 0x%08lx\n", status);
+                                 HIDI2C_TYPE_INPUT, ELAN_REPORT_TOUCH);
+        DbgPrint("ELAN1200: GET_REPORT(0x04) written -> 0x%08lx\n", status);
         ElanDelayMs(50);
         ElanReadCommandResponse(Device, "GET_REPORT(0x04)");
 
@@ -785,9 +793,10 @@ ElanBringUp(
         ElanReadInputReport(Device);
         ElanReadInputReport(Device);
 
+        DbgPrint("ELAN1200: --- step 5: GET_REPORT feature 0x0d ---\n");
         status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 ELAN_REPORT_FEATURE_0D, NULL, 0);
-        DbgPrint("ELAN1200: GET_REPORT(0x0d) sent -> 0x%08lx\n", status);
+                                 HIDI2C_TYPE_FEATURE, ELAN_REPORT_FEATURE_0D);
+        DbgPrint("ELAN1200: GET_REPORT(0x0d) written -> 0x%08lx\n", status);
         ElanDelayMs(50);
         ElanReadCommandResponse(Device, "GET_REPORT(0x0d)");
     }

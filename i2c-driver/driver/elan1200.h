@@ -61,10 +61,20 @@
 #define ELAN_MAX_INPUT_LEN      16      /* 2-byte length + report ID + payload */
 #define ELAN_RPT_DESC_LEN       356
 
-#define HIDI2C_CMD_RESET        0x0001
-#define HIDI2C_CMD_GET_REPORT   0x0002
-#define HIDI2C_CMD_SET_REPORT   0x0003
-#define HIDI2C_CMD_SET_POWER    0x0008
+/* Command bytes on the wire are not 16-bit opcodes. Each command is one
+ * byte holding (report type << 4) | report id, followed by the opcode
+ * byte, plus the report id as a third byte only when it does not fit in
+ * four bits. SET_POWER carries the power state in the report id field.
+ */
+#define HIDI2C_CMD_RESET        0x01
+#define HIDI2C_CMD_GET_REPORT   0x02
+#define HIDI2C_CMD_SET_REPORT   0x03
+#define HIDI2C_CMD_SET_POWER    0x08
+
+#define HIDI2C_TYPE_NONE        0
+#define HIDI2C_TYPE_INPUT       1
+#define HIDI2C_TYPE_OUTPUT      2
+#define HIDI2C_TYPE_FEATURE     3
 #define HIDI2C_POWER_ON         0x0000
 #define HIDI2C_POWER_SLEEP      0x0001
 
@@ -207,10 +217,9 @@ typedef struct _ELAN1200_DEVICE
 NTSTATUS
 ElanSendCommand(
     _Inout_ PELAN1200_DEVICE Device,
-    _In_ USHORT Opcode,
-    _In_ USHORT ReportId,
-    PUCHAR Data,
-    _In_ ULONG DataLength
+    _In_ UCHAR Opcode,
+    _In_ UCHAR ReportType,
+    _In_ UCHAR ReportId
     );
 
 VOID
