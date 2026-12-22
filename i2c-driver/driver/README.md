@@ -20,6 +20,26 @@ polling at 100 Hz until M5 wires up the GPIO line.
 The older ACPI-child mode is still compiled in (bind `ACPI\ELAN1200` and use its
 `Interrupt()` resource); the INF is what decides.
 
+### M0c — legacy service mode
+
+Getting the PnP routes to bind proved to be the actual obstacle on the reference machine:
+`pnputil` stores the INF and never binds it, and neither the ACPI touchpad node nor its
+parent's children ever get enumerated. The driver can therefore also run as a plain kernel
+service, without INF, without PnP and without Device Manager:
+
+```bat
+copy elan1200.sys %SystemRoot%\System32\drivers\
+sc create elan1200 type= kernel start= demand binPath= %SystemRoot%\System32\drivers\elan1200.sys
+reg add HKLM\SYSTEM\CurrentControlSet\Services\elan1200 /v LegacyMode /t REG_DWORD /d 1 /f
+sc start elan1200
+```
+
+With `LegacyMode = 1` in its service key, `DriverEntry` takes the controller by PCI address
+(00:15.1 first, then 00:15.0), maps it, and runs the same bring-up as the PnP path. This
+turns a silent PnP failure into an explicit `sc start` error code, which is what makes the
+hardware path debuggable at all. For a production driver the controller would be claimed
+through PnP; for proving the silicon, this is the shortest route.
+
 ## What it does on start
 
 1. Reads the hardware id of the PDO, maps the controller's memory window and checks

@@ -106,7 +106,7 @@ ElanMapController(
         RtlZeroMemory(&config, sizeof(config));
         bytesRead = HalGetBusDataByOffset(PCIConfiguration,
                                           ELAN_PCI_BUS,
-                                          ELAN_PCI_DEVFN,
+                                          Device->PciDevFn,
                                           &config,
                                           0,
                                           sizeof(config));
@@ -119,10 +119,15 @@ ElanMapController(
 
         if (config.VendorID != ELAN_PCI_VENDOR)
         {
-            DbgPrint("ELAN1200: unexpected PCI vendor %04x (wanted 8086)\n",
-                     config.VendorID);
+            DbgPrint("ELAN1200: unexpected PCI vendor %04x at 00:%02x.%x\n",
+                     config.VendorID, (Device->PciDevFn >> 3) & 0x1F,
+                     Device->PciDevFn & 0x7);
             return STATUS_DEVICE_NOT_CONNECTED;
         }
+
+        DbgPrint("ELAN1200: PCI %04x:%04x at 00:%02x.%x\n",
+                 config.VendorID, config.DeviceID,
+                 (Device->PciDevFn >> 3) & 0x1F, Device->PciDevFn & 0x7);
 
         bar0 = config.u.type0.BaseAddresses[0] & ~0xFUL;
         if (bar0 == 0 || bar0 == 0xFFFFFFFF)

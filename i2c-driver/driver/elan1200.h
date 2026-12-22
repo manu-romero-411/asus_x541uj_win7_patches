@@ -138,6 +138,7 @@ typedef struct _ELAN1200_DEVICE
     /* PCI identity of the controller we are bound to */
     USHORT              PciVendorId;
     USHORT              PciDeviceId;
+    UCHAR               PciDevFn;           /* 00:15.1 = I2C1 (0xA9) */
     BOOLEAN             ControllerMode;     /* TRUE when bound to the PCI device */
 
     /* DesignWare controller */

@@ -49,6 +49,155 @@ ElanUnload(
     _In_ PDRIVER_OBJECT DriverObject
     );
 
+static NTSTATUS
+ElanBringUp(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_opt_ PCM_RESOURCE_LIST ResourcesTranslated
+    );
+
+static VOID
+ElanLegacyStop(
+    VOID
+    );
+
+/* M0c: mode "servicio a pelo". When the service key carries LegacyMode=1 the
+ * driver does not wait for PnP: it takes the controller by PCI address and
+ * starts polling right from DriverEntry. That removes the INF, the driver
+ * ranking, the ACPI enumeration and Device Manager from the picture, which is
+ * exactly where the PnP route kept getting stuck.
+ */
+static PELAN1200_DEVICE g_LegacyDevice = NULL;
+
+static BOOLEAN
+ElanLegacyRequested(
+    _In_opt_ PUNICODE_STRING RegistryPath
+    )
+{
+    UNICODE_STRING valueName;
+    OBJECT_ATTRIBUTES attributes;
+    HANDLE key = NULL;
+    UCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    ULONG length = 0;
+    NTSTATUS status;
+    BOOLEAN legacy = FALSE;
+
+    if (RegistryPath == NULL)
+    {
+        return FALSE;
+    }
+
+    InitializeObjectAttributes(&attributes,
+                               RegistryPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    status = ZwOpenKey(&key, KEY_READ, &attributes);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: cannot open service key 0x%08lx\n", status);
+        return FALSE;
+    }
+
+    RtlInitUnicodeString(&valueName, L"LegacyMode");
+    status = ZwQueryValueKey(key,
+                             &valueName,
+                             KeyValuePartialInformation,
+                             buffer,
+                             sizeof(buffer),
+                             &length);
+    if (NT_SUCCESS(status))
+    {
+        PKEY_VALUE_PARTIAL_INFORMATION info =
+            (PKEY_VALUE_PARTIAL_INFORMATION)buffer;
+
+        if (info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG))
+        {
+            legacy = (*(PULONG)info->Data) != 0;
+        }
+    }
+
+    ZwClose(key);
+    DbgPrint("ELAN1200: LegacyMode = %s\n", legacy ? "yes" : "no");
+    return legacy;
+}
+
+/* Take the controller by PCI address and start. I2C1 (00:15.1) first, then
+ * I2C0 (00:15.0): whichever answers is the one with the pad.
+ */
+static NTSTATUS
+ElanLegacyStart(
+    VOID
+    )
+{
+    static const UCHAR candidates[2] = { ELAN_PCI_DEVFN, (UCHAR)((0x15 << 3) | 0x0) };
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(candidates); i++)
+    {
+        PELAN1200_DEVICE device;
+        NTSTATUS status;
+
+        device = (PELAN1200_DEVICE)ExAllocatePoolWithTag(NonPagedPool,
+                                                         sizeof(ELAN1200_DEVICE),
+                                                         ELAN1200_TAG);
+        if (device == NULL)
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        RtlZeroMemory(device, sizeof(ELAN1200_DEVICE));
+        device->PciDevFn      = candidates[i];
+        device->PciVendorId   = ELAN_PCI_VENDOR;
+        device->PciDeviceId   = (i == 0) ? ELAN_PCI_DEVICE : ELAN_PCI_DEVICE_ALT;
+        device->SlaveAddress  = ELAN_I2C_ADDR;
+        device->ControllerMode = TRUE;      /* no ACPI child, no interrupt */
+
+        DbgPrint("ELAN1200: legacy bring-up on 00:%02x.%x\n",
+                 (candidates[i] >> 3) & 0x1F, candidates[i] & 0x7);
+
+        status = ElanMapController(device);
+        if (NT_SUCCESS(status))
+        {
+            status = ElanBringUp(device, NULL);
+        }
+
+        if (NT_SUCCESS(status))
+        {
+            g_LegacyDevice = device;
+            DbgPrint("ELAN1200: legacy mode running\n");
+            return STATUS_SUCCESS;
+        }
+
+        DbgPrint("ELAN1200: 00:%02x.%x failed 0x%08lx\n",
+                 (candidates[i] >> 3) & 0x1F, candidates[i] & 0x7, status);
+        ElanUnmapController(device);
+        ExFreePoolWithTag(device, ELAN1200_TAG);
+    }
+
+    DbgPrint("ELAN1200: no controller answered in legacy mode\n");
+    return STATUS_DEVICE_NOT_CONNECTED;
+}
+
+static VOID
+ElanLegacyStop(
+    VOID
+    )
+{
+    if (g_LegacyDevice == NULL)
+    {
+        return;
+    }
+
+    g_LegacyDevice->Started = FALSE;
+    KeCancelTimer(&g_LegacyDevice->PollTimer);
+    KeFlushQueuedDpcs();
+    ElanUnmapController(g_LegacyDevice);
+    ExFreePoolWithTag(g_LegacyDevice, ELAN1200_TAG);
+    g_LegacyDevice = NULL;
+    DbgPrint("ELAN1200: legacy mode stopped\n");
+}
+
 NTSTATUS
 DriverEntry(
     _In_ PDRIVER_OBJECT DriverObject,
@@ -67,6 +216,11 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_POWER]          = ElanPower;
     DriverObject->DriverExtension->AddDevice           = ElanAddDevice;
     DriverObject->DriverUnload                         = ElanUnload;
+
+    if (ElanLegacyRequested(RegistryPath))
+    {
+        return ElanLegacyStart();
+    }
 
     return STATUS_SUCCESS;
 }
@@ -441,10 +595,6 @@ ElanStartDevice(
     )
 {
     NTSTATUS status;
-    UCHAR hidDescriptor[ELAN_HID_DESC_LEN];
-    UCHAR reportDescriptor[8];
-    USHORT reportDescLength;
-    USHORT reportDescRegister;
 
     ElanCollectResources(Device, ResourcesTranslated);
     DbgPrint("ELAN1200: mode %s\n",
@@ -455,6 +605,25 @@ ElanStartDevice(
     {
         return status;
     }
+
+    return ElanBringUp(Device, ResourcesTranslated);
+}
+
+/* Everything after the controller is mapped: identify the silicon, find the
+ * pad on the bus, read its descriptors, power it up and start reading reports.
+ * Shared by the PnP path and by the legacy-service path (M0c).
+ */
+static NTSTATUS
+ElanBringUp(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_opt_ PCM_RESOURCE_LIST ResourcesTranslated
+    )
+{
+    NTSTATUS status;
+    UCHAR hidDescriptor[ELAN_HID_DESC_LEN];
+    UCHAR reportDescriptor[8];
+    USHORT reportDescLength;
+    USHORT reportDescRegister;
 
     status = ElanControllerInit(Device);
     if (!NT_SUCCESS(status))
@@ -646,4 +815,5 @@ ElanUnload(
 {
     UNREFERENCED_PARAMETER(DriverObject);
     DbgPrint("ELAN1200: DriverUnload\n");
+    ElanLegacyStop();
 }
