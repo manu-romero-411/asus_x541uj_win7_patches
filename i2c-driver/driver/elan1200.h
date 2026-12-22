@@ -305,6 +305,10 @@ typedef struct _ELAN1200_DEVICE
     ULONG               ContactHeight;
     ULONG               ContactMaxSize;
     BOOLEAN             PalmSeen;
+    ULONG               DragWindowMs;       /* how long a second tap may stay down */
+    ULONG               DragStartMove;      /* and how far it must move to grab */
+    ULONG               TopGuard;           /* percent of the height to distrust */
+    BOOLEAN             TopIgnored;
     LONG                TapAccX;            /* pointer travel during a tap */
     LONG                TapAccY;
     ULONG               ButtonBand;         /* bottom strip that holds the buttons */

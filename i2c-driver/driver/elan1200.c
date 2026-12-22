@@ -1799,7 +1799,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v48"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v49"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -1933,6 +1933,39 @@ ElanRefreshSettings(
                      Device->RightZone, value);
         }
         Device->RightZone = value;
+    }
+
+    value = Device->DragWindowMs;
+    if (ElanReadDword(L"DragWindowMs", &value) && value >= 100 && value <= 1500)
+    {
+        if (value != Device->DragWindowMs && Announce)
+        {
+            DbgPrint("ELAN1200: grab window %lu -> %lu ms\n",
+                     Device->DragWindowMs, value);
+        }
+        Device->DragWindowMs = value;
+    }
+
+    value = Device->DragStartMove;
+    if (ElanReadDword(L"DragStartMove", &value) && value >= 10 && value <= 600)
+    {
+        if (value != Device->DragStartMove && Announce)
+        {
+            DbgPrint("ELAN1200: grab distance %lu -> %lu units\n",
+                     Device->DragStartMove, value);
+        }
+        Device->DragStartMove = value;
+    }
+
+    value = Device->TopGuard;
+    if (ElanReadDword(L"TopGuard", &value) && value <= 60)
+    {
+        if (value != Device->TopGuard && Announce)
+        {
+            DbgPrint("ELAN1200: top band %lu -> %lu%% (0 = off)\n",
+                     Device->TopGuard, value);
+        }
+        Device->TopGuard = value;
     }
 
     value = Device->DoubleTapMs;
@@ -2257,12 +2290,14 @@ ElanDumpFrame(
  * frames. All three are in the registry, see TapMinMs.
  */
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
-#define ELAN_DRAG_START_MOVE    25      /* a second tap has to move this much */
-/* v48: holding still no longer turns a second tap into a grab. That is what
- * made two ordinary clicks in the same place drag instead of click: the
- * second one only has to stay down a hundred and fifty milliseconds.
+/* v49: a second tap only becomes a grab if it moves soon enough and far
+ * enough. v48 asked for 25 units (0.8 mm) and let the candidate wait for ever,
+ * so a second click held down for a second and then twitched by a millimetre
+ * still turned into a drag. The original Asus driver asks 1.5 mm and 450 ms,
+ * and both are registry values now.
  */
-#define ELAN_DRAG_START_MS      0
+#define ELAN_DRAG_START_MOVE    46
+#define ELAN_DRAG_WINDOW_MS     450
 
 /* TRUE while somebody is typing: the pad is ignored for a moment after the
  * last key, so a thumb brushing the surface between two words does nothing.
@@ -2784,6 +2819,8 @@ ElanHandleTouch(
     /* --- the finger is not on the pad ------------------------------------ */
     if (!tip)
     {
+        Device->TopIgnored = FALSE;
+
         if (Device->TwoFinger && !live0 && !live1)
         {
             ULONG duration = now - Device->TwoFingerStartMs;
@@ -2902,13 +2939,68 @@ ElanHandleTouch(
         return;         /* one finger left over from a gesture: not a move */
     }
 
+    /* The hand resting high on the pad is what moves the pointer while
+     * typing, and the pad gives nothing that tells a palm from a finger: the
+     * size bytes saturate at 85 for a fingertip and for a fist alike. So this
+     * is geometry instead of shape. A contact that lands in the top band and
+     * arrives alone is not a finger the user meant to use, and it is ignored
+     * until it lifts: no pointer, no click, no grab.
+     */
+    if (Device->TopGuard != 0 &&
+        !Device->FingerDown &&
+        !Device->TopIgnored &&
+        !liveOther &&
+        (ULONG)((Y * 100) / ELAN_PAD_HEIGHT) < Device->TopGuard)
+    {
+        Device->TopIgnored = TRUE;
+        DbgPrint("ELAN1200: contact at %lu%% of the height, top band, ignored\n",
+                 (ULONG)((Y * 100) / ELAN_PAD_HEIGHT));
+        return;
+    }
+
+    if (Device->TopIgnored)
+    {
+        return;
+    }
+
     /* --- a second tap, and the decision waits on what the finger does ---- */
     if (Device->DragCandidate)
     {
+        ULONG held = now - Device->CandidateMs;
+
         dx = X - Device->CandidateX;
         dy = Y - Device->CandidateY;
 
-        if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= ELAN_DRAG_START_MOVE)
+        if (held >= Device->DragWindowMs)
+        {
+            /* Too long down to be the start of a drag: it is a click, and it
+             * stays a click. The finger can keep moving the pointer.
+             */
+            DbgPrint("ELAN1200: %lu ms down, past the %lu ms grab window -> click\n",
+                     held, Device->DragWindowMs);
+
+            Device->DragCandidate = FALSE;
+            Device->PendingTap = FALSE;
+            Device->LastTapMs = 0;
+            ElanQueueClick(Device);
+
+            Device->FingerDown = TRUE;
+            Device->TapOnlyOne = FALSE;
+            Device->TouchDownMs = now;
+            Device->TouchMoved = 0;
+            Device->TouchX = X;
+            Device->TouchY = Y;
+            Device->FiltX = 0;
+            Device->FiltY = 0;
+            Device->TapAccX = 0;
+            Device->TapAccY = 0;
+            Device->InertiaNotches = 0;
+            Device->RemX = 0;
+            Device->RemY = 0;
+            return;
+        }
+
+        if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= (LONG)Device->DragStartMove)
         {
             DbgPrint("ELAN1200: grab after %lu ms, moved %ld units\n",
                      now - Device->CandidateMs,
@@ -3322,9 +3414,14 @@ ElanBringUp(
     Device->NaturalScroll = 1;
     Device->Sensitivity = 35;
     Device->Smooth = 40;            /* fraction of the step that is held back */
+    Device->DragWindowMs = ELAN_DRAG_WINDOW_MS;  /* a grab has to start this soon */
+    Device->DragStartMove = ELAN_DRAG_START_MOVE;/* and move at least this far */
+    Device->TopGuard = 15;          /* distrust the top band: the resting hand */
     Device->DoubleTapMs = 600;      /* how close in time two taps have to be */
     Device->DoubleTapArea = 300;    /* and how close on the pad, about 10 mm */
-    Device->PalmSize = 0;           /* off until the log says what a palm is */
+    Device->PalmSize = 0;           /* the size bytes do not separate a palm
+                                     * from a finger: leave it off unless the
+                                     * log shows a contact far above 100 */
     Device->RightZone = 50;         /* the pad's own line, split in the middle */
     Device->ButtonBand = 85;        /* only the bottom strip holds buttons */
     Device->TapHoldMs = 150;        /* the click is held back this long */
