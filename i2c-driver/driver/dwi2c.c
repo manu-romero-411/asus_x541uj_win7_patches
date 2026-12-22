@@ -119,6 +119,108 @@ ElanPciReadId(
     return (id == 0xFFFFFFFFUL) ? 0 : id;
 }
 
+
+/* Put the function back in D0.
+ *
+ * The machine has no driver bound to the I2C controllers, so Windows left them
+ * powered down: the PCI command register read 0x0000 and every read inside
+ * BAR0 returned 0xffffffff. Linux does the same thing through
+ * pci_enable_device() -> pci_set_power_state(PCI_D0) before touching the
+ * controller, so this walks the PCI capability list, finds the power
+ * management capability and clears the PowerState field.
+ */
+#define ELAN_PCI_STATUS_CAPLIST 0x0010
+
+static NTSTATUS
+ElanPciPowerOn(
+    _In_ ULONG DevFn
+    )
+{
+    ULONG status;
+    ULONG cap;
+    ULONG guard;
+
+    status = ElanPciCfgReadDword(DevFn, 0x04) >> 16;    /* status register */
+    if ((status & ELAN_PCI_STATUS_CAPLIST) == 0)
+    {
+        DbgPrint("ELAN1200: no PCI capability list, cannot set D0\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    cap = ElanPciCfgReadDword(DevFn, 0x34) & 0xFC;
+    guard = 0;
+    while (cap != 0 && guard++ < 32)
+    {
+        ULONG header = ElanPciCfgReadDword(DevFn, cap);
+
+        if ((header & 0xFF) == 0x01)                    /* power management */
+        {
+            ULONG pmcsr_off = cap + 4;
+            ULONG pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
+
+            DbgPrint("ELAN1200: PM capability at 0x%02lx, PMCSR 0x%04lx\n",
+                     cap, pmcsr & 0xFFFF);
+
+            if ((pmcsr & 0x3) != 0)
+            {
+                ElanPciCfgWriteDword(DevFn, pmcsr_off, pmcsr & ~0x3UL);
+                KeStallExecutionProcessor(10000);       /* 10 ms */
+                pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
+                DbgPrint("ELAN1200: PCI power state D%d -> D0, PMCSR now 0x%04lx\n",
+                         (pmcsr & 0x3), pmcsr & 0xFFFF);
+            }
+            else
+            {
+                DbgPrint("ELAN1200: already in D0\n");
+            }
+
+            return STATUS_SUCCESS;
+        }
+
+        cap = (header >> 8) & 0xFC;
+    }
+
+    DbgPrint("ELAN1200: no power management capability in the list\n");
+    return STATUS_NOT_SUPPORTED;
+}
+
+/* Bring the LPSS block out of reset.
+ *
+ * drivers/mfd/intel-lpss.c does this before the I2C driver is allowed to touch
+ * the controller: write 0 to the reset register, then FUNC | IDMA. Until that
+ * happens the DesignWare registers read back as 0xffffffff.
+ */
+static BOOLEAN
+ElanLpssWake(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG before;
+    ULONG after;
+    ULONG caps;
+
+    if (Device->Bar0Length < LPSS_PRIV_BASE + 0x100)
+    {
+        return FALSE;
+    }
+
+    before = DwRead(Device, LPSS_PRIV_RESETS);
+    DwWrite(Device, LPSS_PRIV_RESETS, 0);
+    KeStallExecutionProcessor(50);
+    DwWrite(Device, LPSS_PRIV_RESETS, LPSS_PRIV_RESETS_FUNC_IDMA);
+    KeStallExecutionProcessor(200);
+
+    after = DwRead(Device, LPSS_PRIV_RESETS);
+    caps  = DwRead(Device, LPSS_PRIV_CAPS);
+
+    DbgPrint("ELAN1200: LPSS resets 0x%03x: 0x%08lx -> 0x%08lx, ctrl 0x%03x = 0x%08lx, caps 0x%03lx = 0x%08lx\n",
+             LPSS_PRIV_RESETS, before, after,
+             LPSS_PRIV_BASE, DwRead(Device, LPSS_PRIV_BASE),
+             LPSS_PRIV_CAPS, caps);
+
+    return (before != 0xFFFFFFFFUL);
+}
+
 /* Map BAR0 of the DesignWare controller.
  *
  * Two ways in:
@@ -201,11 +303,15 @@ ElanMapController(
         DbgPrint("ELAN1200: PCI command 0x%04lx, BAR0 0x%08lx\n",
                  command & 0xFFFF,
                  ElanPciCfgReadDword(Device->PciDevFn, 0x10));
-        if ((command & 0x0002) == 0)
+        if ((command & 0x0006) != 0x0006)
         {
-            ElanPciCfgWriteDword(Device->PciDevFn, 0x04, command | 0x0002);
-            DbgPrint("ELAN1200: memory decode was off, enabled\n");
+            ElanPciCfgWriteDword(Device->PciDevFn, 0x04, command | 0x0006);
+            DbgPrint("ELAN1200: memory decode / bus master 0x%04lx -> 0x%04lx\n",
+                     command & 0xFFFF,
+                     ElanPciCfgReadDword(Device->PciDevFn, 0x04) & 0xFFFF);
         }
+
+        (VOID)ElanPciPowerOn(Device->PciDevFn);
 
         bar0 = ElanPciCfgReadDword(Device->PciDevFn, 0x10) & ~0xFUL;
         if (bar0 == 0 || bar0 == 0xFFFFFFF0UL)
@@ -226,6 +332,8 @@ ElanMapController(
         Device->ControllerMapped = TRUE;
         DbgPrint("ELAN1200: BAR0 0x%08lx (%lu bytes) mapped at %p [from config space]\n",
                  bar0, Device->Bar0Length, Device->Bar0);
+
+        (VOID)ElanLpssWake(Device);
     }
 
     status = STATUS_SUCCESS;

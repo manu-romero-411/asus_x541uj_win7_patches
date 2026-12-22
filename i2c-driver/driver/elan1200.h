@@ -81,6 +81,8 @@
 /* LPSS private register window (Intel vendor block inside BAR0) */
 #define LPSS_PRIV_BASE          0x200
 #define LPSS_PRIV_RESETS        0x204
+#define LPSS_PRIV_CAPS          0x2FC
+#define LPSS_PRIV_RESETS_FUNC_IDMA  0x7   /* linux: FUNC(0x3) | IDMA(4) */
 
 /* Slave addresses probed on start (ELAN uses 0x15 or 0x2C depending on model) */
 #define ELAN_I2C_ADDR_ALT       0x2C
