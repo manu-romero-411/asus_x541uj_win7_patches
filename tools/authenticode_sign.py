@@ -184,9 +184,31 @@ def sign_pe(path, key, cert, use_sha256=False):
     offset = len(pe.data)
     pe.data += win_cert
     pe.set_cert_dir(offset, len(win_cert))
+    # The checksum covers the whole file including the certificate table, so
+    # appending the signature invalidates it and it has to be recomputed here
+    # (this is what signtool does). The kernel rejects a driver whose checksum
+    # does not match with STATUS_IMAGE_CHECKSUM_MISMATCH / error 193.
+    struct.pack_into("<I", pe.data, pe.checksum_off, pe_checksum(pe.data))
     with open(path, "wb") as f:
         f.write(pe.data)
     return offset, len(win_cert), pkcs7
+
+
+# ------------------------------------------------------------------ checksum
+def pe_checksum(data):
+    """imagehlp!CheckSumMappedFile, with the CheckSum field taken as zero."""
+    off = struct.unpack_from("<I", data, 0x3C)[0] + 24 + 64
+    buf = bytearray(data)
+    buf[off:off + 4] = b"\0\0\0\0"
+    n = len(buf)
+    if n % 2:
+        buf += b"\0"
+    s = 0
+    for i in range(0, len(buf), 2):
+        s += buf[i] | (buf[i + 1] << 8)
+        s = (s & 0xFFFF) + (s >> 16)
+    s = (s & 0xFFFF) + (s >> 16)
+    return (s + n) & 0xFFFFFFFF
 
 
 def verify_structure(path):
@@ -220,6 +242,11 @@ def main(argv):
     ok, msg = verify_structure(path)
     print(f"signed {path}: cert table at 0x{offset:x} ({size} bytes, pkcs7 {len(pkcs7)} bytes)")
     print(f"re-parse: {'OK' if ok else 'FAIL'} - {msg}")
+    with open(path, "rb") as f:
+        data = f.read()
+    st = struct.unpack_from("<I", data, struct.unpack_from("<I", data, 0x3C)[0] + 24 + 64)[0]
+    good = pe_checksum(data)
+    print(f"checksum: stored 0x{st:08x} calc 0x{good:08x} - {'OK' if st == good else 'MISMATCH'}")
     return 0 if ok else 1
 
 

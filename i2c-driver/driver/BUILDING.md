@@ -301,3 +301,22 @@ Reference values to check any candidate image against a known-good driver
 (`FileHeader.Characteristics 0x2022`, `DllCharacteristics 0x41e0`,
 `ImageBase 0x180000000`, `.pdata` and `.reloc` present, `SizeOfHeaders`
 0x400).
+
+## The PE checksum is not optional
+
+`NtLoadDriver` verifies `OptionalHeader.CheckSum` and refuses the image with
+**STATUS_IMAGE_CHECKSUM_MISMATCH** (`0xC0000221`), which the service manager
+reports as **error 193** - the same code as a corrupt or wrong-architecture
+image - before any of the driver runs. A checksum of 0 is not "no checksum":
+it is a mismatch.
+
+Two consequences for this build:
+
+* `lld-link` computes the checksum for the image it emits, but
+  `tools/authenticode_sign.py` appends the certificate table afterwards, and
+  the checksum covers the whole file including that table. The signer now
+  recomputes it; `tools/pe_checksum.py --check` gates the build.
+* Any post-processing of an image (patching, re-packing, signing by hand)
+  invalidates it. Reference values: Sysmon 0x3edd8, NotMyFault 0x1289e, and
+  the check must pass for the two of them with the same algorithm, otherwise
+  the algorithm is wrong.

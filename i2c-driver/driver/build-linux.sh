@@ -129,3 +129,10 @@ if [[ -n "$sign_key" ]]; then
 fi
 
 echo "done: $outdir/elan1200.sys"
+
+# --- 6. the PE checksum must be valid -----------------------------------------
+# The kernel validates OptionalHeader.CheckSum of every image loaded through
+# NtLoadDriver and fails with STATUS_IMAGE_CHECKSUM_MISMATCH (0xC0000221 ->
+# "error 193") when it does not match. Signing appends to the file, so the
+# checksum has to be recomputed afterwards; this is a hard gate, not advice.
+python3 "$(dirname "$here")/../../tools/pe_checksum.py" --check elan1200.sys
