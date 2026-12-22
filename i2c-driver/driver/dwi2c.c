@@ -105,6 +105,23 @@ DwSleepMs(
     KeDelayExecutionThread(KernelMode, FALSE, &interval);
 }
 
+/* v62: does the block answer right now? One read of IC_COMP_TYPE, nothing
+ * printed, nothing written - meant to be called in a tight loop after a
+ * device restart, when the answer may only be there for a moment.
+ */
+BOOLEAN
+ElanControllerAnswers(
+    PELAN1200_DEVICE Device
+    )
+{
+    if (!Device->ControllerMapped || Device->Bar0 == NULL)
+    {
+        return FALSE;
+    }
+
+    return (BOOLEAN)(DwRead(Device, DW_IC_COMP_TYPE) == DW_IC_COMP_TYPE_VALUE);
+}
+
 /* Nine clocks with nobody at the other end, which is what frees a slave that
  * was left holding SDA low in the middle of a byte. Done with the controller
  * itself: a write to an address that nobody claims still clocks out every bit

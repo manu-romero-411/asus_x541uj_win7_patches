@@ -1929,7 +1929,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v61"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v62"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2435,9 +2435,22 @@ ElanRestartControllerDevice(
         return FALSE;
     }
 
+    /* v62: this call is SUPPOSED to fail - it is asked how much room the list
+     * needs and answers STATUS_INFO_LENGTH_MISMATCH. Treating that as an error
+     * is why nothing ever happened here: the restart was never even tried in
+     * the logs 39, 41 and 42, which is where the whole idea of waking the
+     * block from inside the driver went missing.
+     */
     status = IoEnumerateDeviceObjectList(pciDriver, NULL, 0, &needed);
+    if (status == STATUS_INFO_LENGTH_MISMATCH)
+    {
+        status = STATUS_SUCCESS;
+    }
+
     if (!NT_SUCCESS(status) || needed == 0)
     {
+        DbgPrint("ELAN1200: restart: cannot list the pci devices 0x%08lx,"
+                 " %lu needed\n", status, needed);
         ObDereferenceObject(pciDriver);
         return FALSE;
     }
@@ -2453,6 +2466,10 @@ ElanRestartControllerDevice(
 
     status = IoEnumerateDeviceObjectList(pciDriver, list,
                                          needed * sizeof(PDEVICE_OBJECT), &count);
+
+    DbgPrint("ELAN1200: restart: pci has %lu device objects, looking for %04lx\n",
+             count, wanted);
+
     if (NT_SUCCESS(status))
     {
         for (i = 0; i < count; i++)
@@ -2535,6 +2552,24 @@ ElanRecover(
     KeCancelTimer(&Device->PollTimer);
     KeFlushQueuedDpcs();
     KeCancelTimer(&Device->PollTimer);
+
+    /* v62: try the device restart here too, before the PCI cycle. This is the
+     * path taken when the block dies in the middle of a session, which is what
+     * happened at 776 seconds in the log 40.
+     */
+    if (Device->ResumeRestart != 0 && Device->RestartTries < 400)
+    {
+        Device->RestartTries++;
+
+        if (ElanRestartControllerDevice(Device))
+        {
+            if (ElanFastWake(Device))
+            {
+                Device->RecoverTries = 0;
+                return;
+            }
+        }
+    }
 
     Device->WakeWaitMs = (Device->RecoverTries == 1) ? 3000 : 300;
 
@@ -2919,6 +2954,78 @@ ElanStartPolling(
  * one line saying it has stopped, because there is no point hammering a block
  * that is not coming back without a power cycle.
  */
+/* v62: right after asking PnP to start the device again, the block is awake
+ * for a very short while. In the log 39 it was alive at 39.591 - the HID
+ * descriptor came back - and dead at 39.726. A hundred and thirty-five
+ * milliseconds, and the driver of that day spent them printing and reading a
+ * descriptor before it even tried to write the touchpad mode.
+ *
+ * So here there is no printing worth the time and no descriptor: map, wait for
+ * the controller id, and the very first thing that goes out on the bus is the
+ * mode. If it goes in, polling starts at once, because it is the polling that
+ * keeps the block up - the log 40 held it for 766 seconds doing exactly that.
+ */
+static BOOLEAN
+ElanFastWake(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG waited = 0;
+    NTSTATUS status;
+
+    ElanUnmapController(Device);
+
+    status = ElanMapController(Device);
+    if (!NT_SUCCESS(status))
+    {
+        return FALSE;
+    }
+
+    /* three seconds, because PnP does the restart in its own time: the window
+     * that matters is the one after it, and it is only a few milliseconds wide
+     */
+    while (waited < 3000)
+    {
+        if (ElanControllerAnswers(Device))
+        {
+            break;
+        }
+        ElanDelayMs(5);
+        waited += 5;
+    }
+
+    if (!ElanControllerAnswers(Device))
+    {
+        DbgPrint("ELAN1200: fast: the controller never answered in %lu ms\n",
+                 waited);
+        return FALSE;
+    }
+
+    DbgPrint("ELAN1200: fast: the controller answered after %lu ms, writing"
+             " the mode at once\n", waited);
+
+    status = ElanEnterTouchpadMode(Device, 1);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: fast: the mode did not go in 0x%08lx\n", status);
+        return FALSE;
+    }
+
+    Device->NeedsBringUp = FALSE;
+    Device->BringUpTries = 0;
+    Device->FailStreak = 0;
+    Device->ReadErrors = 0;
+    Device->PollHold = FALSE;
+    Device->Started = TRUE;
+    ElanStartPolling(Device);
+
+    DbgPrint("ELAN1200: ============================================\n");
+    DbgPrint("ELAN1200: el bloque volvio y el panel acepto el modo.\n");
+    DbgPrint("ELAN1200: polling every 10 ms (controller mode)\n");
+    DbgPrint("ELAN1200: ============================================\n");
+    return TRUE;
+}
+
 static VOID
 ElanTryBringUp(
     _Inout_ PELAN1200_DEVICE Device
@@ -2962,12 +3069,24 @@ ElanTryBringUp(
                  kick ? ", full PCI cycle" : ", knocking only");
     }
 
-    if ((Device->BringUpTries == 5 ||
-         (Device->BringUpTries % 30) == 15) &&
-        Device->ResumeRestart != 0 && Device->RestartTries < 3)
+    /* v62: the device restart is the only thing that has ever woken this
+     * block, and it is now tried every third knock, each one followed at once
+     * by the fast wake. Three knocks are six seconds, which is what a person
+     * does by hand in the Device Manager.
+     */
+    if (Device->ResumeRestart != 0 &&
+        (Device->BringUpTries % 3) == 1 &&
+        Device->RestartTries < 400)
     {
         Device->RestartTries++;
-        ElanRestartControllerDevice(Device);
+
+        if (ElanRestartControllerDevice(Device))
+        {
+            if (ElanFastWake(Device))
+            {
+                return;
+            }
+        }
     }
 
     status = ElanHardwareBringUp(Device, kick);

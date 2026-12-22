@@ -451,6 +451,16 @@ ElanUnmapController(
     _Inout_ PELAN1200_DEVICE Device
     );
 
+BOOLEAN
+ElanFastWake(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
+BOOLEAN
+ElanControllerAnswers(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
 NTSTATUS
 ElanControllerInit(
     _Inout_ PELAN1200_DEVICE Device
