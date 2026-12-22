@@ -54,11 +54,14 @@ ElanDelayMs(
     _In_ ULONG Milliseconds
     );
 
+static ULONG
+ElanUptimeSeconds(VOID);
+
 /* Reads the input register Count times as fast as the bus allows and reports
  * how many of those reads actually carried a report. A pad that has gone
  * quiet says so in one line instead of a thousand.
  */
-static VOID
+static ULONG
 ElanBurstReads(
     _Inout_ PELAN1200_DEVICE Device,
     _In_ ULONG Count,
@@ -106,6 +109,7 @@ ElanBurstReads(
 
     DbgPrint("ELAN1200: %s: %ld of %ld reads carried a report\n",
              Label, good, Count);
+    return good;
 }
 
 static NTSTATUS
@@ -507,6 +511,19 @@ ElanAddDevice(
 /* StartDevice runs at PASSIVE_LEVEL, so sleeps are allowed; KeStallExecutionProcessor
  * above ~50 microseconds is not.
  */
+static ULONG
+ElanUptimeSeconds(VOID)
+{
+    LARGE_INTEGER ticks;
+
+    /* KeQueryTickCount is in 100 ns units and needs no setup, which is why it
+     * is used here instead of a timer: the whole point of this round is to
+     * know how long the machine had been up when each read was made.
+     */
+    KeQueryTickCount(&ticks);
+    return (ULONG)(ticks.QuadPart / 10000000);
+}
+
 static VOID
 ElanDelayMs(
     _In_ ULONG Milliseconds
@@ -583,8 +600,12 @@ ElanReadInputReport(
     length = (USHORT)(buffer[0] | (buffer[1] << 8));
     if (length < 3 || length > sizeof(buffer))
     {
-        if (Device->ReportCount < 20 || (Device->ReportCount % 200) == 0)
+        /* v19 flooded: 400 idle "len=0" lines in a few seconds buried
+         * everything else. Five of them and then one every five hundred.
+         */
+        if (Device->ReadErrors < 5 || (Device->ReadErrors % 500) == 0)
         {
+            InterlockedIncrement(&Device->ReadErrors);
             DbgPrint("ELAN1200: odd input frame len=%u raw %02x %02x %02x %02x %02x %02x %02x %02x\n",
                      length, buffer[0], buffer[1], buffer[2], buffer[3],
                      buffer[4], buffer[5], buffer[6], buffer[7]);
@@ -831,127 +852,60 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    /* --- v19: copy the state Linux has, in the order Linux uses ---
-     * The Linux side where the pad works reports exactly this:
-     *   feature 0x02 = 05, feature 0x03 = 03 00, feature 0x05 = 03,
-     *   feature 0x07 = 00, and then it sends 120 reports a second with id 0x04.
-     * Which is the configuration v17 wrote. What v17 did differently is the
-     * order: it wrote the features and started reading, while the HID over I2C
-     * stack writes them at probe and only then, when the device is opened,
-     * sends the RESET and powers it back up. This version does it in that
-     * order, and every value is read back so the log proves what stuck.
+    /* --- v20: read only, and watch it over time ---
+     * v19 proved two things at once. First, features 0x05 and 0x07 do exist
+     * and read fine (05 00 and 00 00); what v17 saw as garbage was a wedged
+     * pad, not a missing report. Second, and this is the one that matters:
+     * the pad was already silent at the baseline, before a single feature was
+     * written, so the mode is not what silences it. And the reset does wipe
+     * the mode (03 00 before, 00 00 after), so nothing of v19 survives it.
+     *
+     * The v15 session, the only one where the pad streamed (id 0x01, 665
+     * reports), did the same three steps as v19. What differs is the clock:
+     * v15 ran 21 s after boot, v19 ran at 6 s. So this round writes nothing
+     * at all, not even a reset, and just reads for forty seconds while
+     * stamping how long the machine has been up. If the reports appear on
+     * their own at some point, the pad needs time and nothing else.
      */
     {
-        UCHAR mode[2];
-        UCHAR switches[1];
-        UCHAR buttonType[1];
+        ULONG round;
+        ULONG total = 0;
+        ULONG firstAt = 0;
 
-        DbgPrint("ELAN1200: --- step 1: SET_POWER on ---\n");
+        DbgPrint("ELAN1200: --- v20: read only, nothing written but power ---\n");
+
         status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
                                  HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        ElanDelayMs(60);
-
-        DbgPrint("ELAN1200: --- step 2: RESET ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
-                                 HIDI2C_TYPE_NONE, 0);
+        DbgPrint("ELAN1200: SET_POWER on -> 0x%08lx at %lu s of uptime\n",
+                 status, ElanUptimeSeconds());
         ElanDelayMs(100);
 
-        DbgPrint("ELAN1200: --- step 3: SET_POWER on after reset -> 0x%08lx ---\n",
-                 status);
-        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        ElanDelayMs(60);
-
-        DbgPrint("ELAN1200: --- fresh state, mouse expected ---\n");
-        ElanBurstReads(Device, 10, 5, "baseline");
-
-        DbgPrint("ELAN1200: --- features as the pad has them now ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x02);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "feature 0x02 (want 05)");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x03);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "feature 0x03 (want 00 00)");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x05);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "feature 0x05");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x07);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "feature 0x07");
-
-        DbgPrint("ELAN1200: --- write the four values Linux has ---\n");
-        switches[0] = 0x03;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 1, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x05 = 03) -> 0x%08lx\n", status);
-        ElanDelayMs(60);
-
-        buttonType[0] = 0x00;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x07, buttonType, 1, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x07 = 00) -> 0x%08lx\n", status);
-        ElanDelayMs(60);
-
-        mode[0] = 0x03;
-        mode[1] = 0x00;
-        status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
-        DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) -> 0x%08lx\n", status);
-        ElanDelayMs(60);
-
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x05);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "  read back 0x05 (want 03)");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x03);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "  read back 0x03 (want 03 00)");
-
-        /* This is the step v17 skipped: the stacks send the reset after the
-         * configuration, not before it, and the pad keeps the mode across it.
-         */
-        DbgPrint("ELAN1200: --- reset after the configuration, like Linux ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_RESET,
-                                 HIDI2C_TYPE_NONE, 0);
-        ElanDelayMs(150);
-        status = ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                                 HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-        DbgPrint("ELAN1200: RESET + power on done -> 0x%08lx\n", status);
-        ElanDelayMs(100);
-
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_FEATURE, 0x03);
-        ElanDelayMs(50);
-        ElanReadCommandResponse(Device, "  mode survived the reset? (want 03 00)");
-
-        DbgPrint("ELAN1200: --- reading for two seconds, move the finger ---\n");
-        ElanBurstReads(Device, 40, 0, "fast burst");
-        ElanBurstReads(Device, 60, 20, "slow burst");
-
-        DbgPrint("ELAN1200: --- ask for the touch report directly ---\n");
-        status = ElanSendCommand(Device, HIDI2C_CMD_GET_REPORT,
-                                 HIDI2C_TYPE_INPUT, ELAN_REPORT_TOUCH);
-        ElanDelayMs(60);
-        ElanReadCommandResponse(Device, "GET_REPORT(input 0x04)");
-
-        if (Device->LastReportId != ELAN_REPORT_TOUCH)
+        for (round = 0; round < 20; round++)
         {
-            DbgPrint("ELAN1200: --- back to mouse mode, leave it usable ---\n");
-            mode[0] = 0x00;
-            mode[1] = 0x00;
-            status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x03, mode, 2, 0);
-            ElanDelayMs(60);
-            ElanSendCommand(Device, HIDI2C_CMD_RESET, HIDI2C_TYPE_NONE, 0);
-            ElanDelayMs(150);
-            ElanSendCommand(Device, HIDI2C_CMD_SET_POWER,
-                            HIDI2C_TYPE_NONE, HIDI2C_POWER_ON);
-            ElanDelayMs(100);
-            ElanBurstReads(Device, 10, 20, "back in mouse mode");
+            ULONG good = ElanBurstReads(Device, 10, 0, "burst");
+
+            total += good;
+            if (good != 0 && firstAt == 0)
+            {
+                firstAt = ElanUptimeSeconds();
+            }
+
+            DbgPrint("ELAN1200: at %lu s of uptime: %lu of 10 in this burst, %lu total\n",
+                     ElanUptimeSeconds(), good, total);
+            ElanDelayMs(2000);
         }
 
-        DbgPrint("ELAN1200: --- verdict: input report id 0x%02x (want 0x04) ---\n",
+        if (total != 0)
+        {
+            DbgPrint("ELAN1200: --- the pad does stream: %lu reports, first at %lu s ---\n",
+                     total, firstAt);
+        }
+        else
+        {
+            DbgPrint("ELAN1200: --- forty seconds of reading, not one report ---\n");
+        }
+
+        DbgPrint("ELAN1200: --- verdict: input report id 0x%02x, pad left untouched ---\n",
                  Device->LastReportId);
     }
 
