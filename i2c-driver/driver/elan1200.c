@@ -774,6 +774,155 @@ ElanValidateService(
     return TRUE;
 }
 
+/* Extensions already swept, so one extension is never swept twice. */
+static PVOID g_SweptExtension[8];
+static ULONG g_SweptCount;
+
+static BOOLEAN
+ElanFirstSweep(
+    _In_ PVOID Extension
+    )
+{
+    ULONG i;
+
+    for (i = 0; i < g_SweptCount; i++)
+    {
+        if (g_SweptExtension[i] == Extension)
+        {
+            return FALSE;
+        }
+    }
+    if (g_SweptCount < 8)
+    {
+        g_SweptExtension[g_SweptCount++] = Extension;
+    }
+    return TRUE;
+}
+
+/* Sweeps one device extension looking for a (device, service) pair that
+ * validates. v32 stopped at 0x400 bytes and found nothing: i8042prt keeps
+ * its connect data far deeper than that, so the sweep now runs to 0x4000 and
+ * stops at the first page that is not mapped.
+ */
+static VOID
+ElanSweepExtension(
+    _In_ PVOID Extension,
+    _In_ const char *Who,
+    _Inout_ PVOID *BestDevice,
+    _Inout_ PVOID *BestService,
+    _Inout_ PVOID *AltDevice,
+    _Inout_ PVOID *AltService
+    )
+{
+    PUCHAR ext = (PUCHAR)Extension;
+    ULONG offset;
+    ULONG validated = 0;
+
+    if (ext == NULL || !ElanFirstSweep(ext))
+    {
+        return;
+    }
+
+    for (offset = 0; offset + 2 * sizeof(PVOID) <= 0x4000; offset += sizeof(PVOID))
+    {
+        PUCHAR here = ext + offset;
+        PVOID first;
+        PVOID second;
+        UNICODE_STRING driverName;
+        BOOLEAN isMouseClass;
+
+        if (!MmIsAddressValid(here) ||
+            !MmIsAddressValid(here + 2 * sizeof(PVOID) - 1))
+        {
+            break;      /* end of the mapped part of the extension */
+        }
+
+        first = *(PVOID *)here;
+        second = *(PVOID *)(here + sizeof(PVOID));
+
+        if (ElanValidateService(first, second, &driverName, &isMouseClass) ||
+            ElanValidateService(second, first, &driverName, &isMouseClass))
+        {
+            validated++;
+
+            if (isMouseClass && *BestDevice == NULL)
+            {
+                *BestDevice = first;
+                *BestService = second;
+                DbgPrint("ELAN1200: MouClass connect data in %s +0x%lx:"
+                         " device %p, service %p\n",
+                         Who, offset, first, second);
+            }
+            else if (!isMouseClass && *AltDevice == NULL)
+            {
+                *AltDevice = first;
+                *AltService = second;
+                DbgPrint("ELAN1200: %wZ connect data in %s +0x%lx:"
+                         " device %p, service %p\n",
+                         &driverName, Who, offset, first, second);
+            }
+        }
+    }
+
+    DbgPrint("ELAN1200: swept %s up to 0x%lx, %ld pair(s) validated\n",
+             Who, offset, validated);
+}
+
+static VOID
+ElanSweepDevice(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ const char *Who,
+    _Inout_ PVOID *BestDevice,
+    _Inout_ PVOID *BestService,
+    _Inout_ PVOID *AltDevice,
+    _Inout_ PVOID *AltService
+    )
+{
+    if (DeviceObject == NULL || !ElanProbeRange(DeviceObject, sizeof(DEVICE_OBJECT)))
+    {
+        return;
+    }
+    ElanSweepExtension(DeviceObject->DeviceExtension, Who,
+                       BestDevice, BestService, AltDevice, AltService);
+}
+
+/* Every device that belongs to a driver, walked through the driver's own
+ * device list. This is how the port device is reached even when it is not
+ * the bottom of PointerClass0's stack.
+ */
+static VOID
+ElanSweepDriver(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ const char *Who,
+    _Inout_ PVOID *BestDevice,
+    _Inout_ PVOID *BestService,
+    _Inout_ PVOID *AltDevice,
+    _Inout_ PVOID *AltService
+    )
+{
+    PDEVICE_OBJECT device;
+    ULONG count = 0;
+
+    if (!ElanProbeRange(DriverObject, sizeof(DRIVER_OBJECT)))
+    {
+        return;
+    }
+
+    device = DriverObject->DeviceObject;
+    while (device != NULL && count < 16)
+    {
+        if (!ElanProbeRange(device, sizeof(DEVICE_OBJECT)))
+        {
+            break;
+        }
+        ElanSweepDevice(device, Who, BestDevice, BestService, AltDevice, AltService);
+        device = device->NextDevice;
+        count++;
+    }
+
+    DbgPrint("ELAN1200: %s has %lu device(s)\n", Who, count);
+}
+
 static NTSTATUS
 ElanConnectMouseClass(
     _Inout_ PELAN1200_DEVICE Device
@@ -783,17 +932,12 @@ ElanConnectMouseClass(
     PFILE_OBJECT fileObject = NULL;
     PDEVICE_OBJECT classDevice = NULL;
     PDEVICE_OBJECT baseDevice;
-    PUCHAR extensions[2];
-    UNICODE_STRING scanned[2];
-    PVOID foundDevice = NULL;
-    PVOID foundService = NULL;
+    PDEVICE_OBJECT up;
+    PVOID bestDevice = NULL;
+    PVOID bestService = NULL;
+    PVOID altDevice = NULL;
+    PVOID altService = NULL;
     UNICODE_STRING foundName;
-    PVOID backupDevice = NULL;
-    PVOID backupService = NULL;
-    UNICODE_STRING backupName;
-    ULONG e;
-    ULONG offset;
-    BOOLEAN isMouseClass;
     NTSTATUS status;
 
     RtlInitUnicodeString(&name, L"\\Device\\PointerClass0");
@@ -806,106 +950,66 @@ ElanConnectMouseClass(
         return status;
     }
 
-    /* The port driver that answered mouclass sits at the bottom of this
-     * stack; its extension is where the answer was stored.
-     */
     baseDevice = IoGetDeviceAttachmentBaseRef(classDevice);
     if (baseDevice == NULL)
     {
         baseDevice = classDevice;
     }
 
-    extensions[0] = (PUCHAR)classDevice->DeviceExtension;
-    RtlInitUnicodeString(&scanned[0], L"PointerClass0");
-    extensions[1] = (PUCHAR)baseDevice->DeviceExtension;
-    RtlInitUnicodeString(&scanned[1], L"base device");
+    DbgPrint("ELAN1200: class device %p (%wZ), base device %p (%wZ)\n",
+             classDevice, &classDevice->DriverObject->DriverName,
+             baseDevice, &baseDevice->DriverObject->DriverName);
 
-    RtlZeroMemory(&foundName, sizeof(foundName));
-    RtlZeroMemory(&backupName, sizeof(backupName));
+    /* The class device, anything filtering above it, and the bottom of the
+     * stack. Then every device of both drivers, in case the port device is a
+     * sibling and not the base.
+     */
+    ElanSweepDevice(classDevice, "the class device",
+                    &bestDevice, &bestService, &altDevice, &altService);
 
-    for (e = 0; e < 2; e++)
+    for (up = classDevice->AttachedDevice;
+         up != NULL && ElanProbeRange(up, sizeof(DEVICE_OBJECT));
+         up = up->AttachedDevice)
     {
-        if (extensions[e] == NULL || !ElanProbeRange(extensions[e], 0x400))
-        {
-            DbgPrint("ELAN1200: %wZ extension not readable, skipped\n", &scanned[e]);
-            continue;
-        }
-
-        for (offset = 0; offset + 2 * sizeof(PVOID) <= 0x400;
-             offset += sizeof(PVOID))
-        {
-            PVOID candidateDevice = *(PVOID *)(extensions[e] + offset);
-            PVOID candidateService =
-                *(PVOID *)(extensions[e] + offset + sizeof(PVOID));
-
-            if (!ElanValidateService(candidateDevice, candidateService,
-                                     &foundName, &isMouseClass))
-            {
-                /* Some port drivers keep the pair the other way round. */
-                if (!ElanValidateService(candidateService, candidateDevice,
-                                         &foundName, &isMouseClass))
-                {
-                    continue;
-                }
-                candidateDevice = *(PVOID *)(extensions[e] + offset +
-                                             sizeof(PVOID));
-                candidateService = *(PVOID *)(extensions[e] + offset);
-            }
-
-            if (isMouseClass)
-            {
-                foundDevice = candidateDevice;
-                foundService = candidateService;
-                DbgPrint("ELAN1200: connect data at %wZ +0x%lx: device %p,"
-                         " MouClass service %p\n",
-                         &scanned[e], offset, candidateDevice, candidateService);
-                break;
-            }
-
-            if (backupDevice == NULL)
-            {
-                backupDevice = candidateDevice;
-                backupService = candidateService;
-                backupName = foundName;
-            }
-        }
-
-        if (foundDevice != NULL)
-        {
-            break;
-        }
+        ElanSweepDevice(up, "a filter above the class",
+                        &bestDevice, &bestService, &altDevice, &altService);
     }
+
+    ElanSweepDevice(baseDevice, "the base device",
+                    &bestDevice, &bestService, &altDevice, &altService);
+
+    ElanSweepDriver(classDevice->DriverObject, "the class driver",
+                    &bestDevice, &bestService, &altDevice, &altService);
+    ElanSweepDriver(baseDevice->DriverObject, "the port driver",
+                    &bestDevice, &bestService, &altDevice, &altService);
 
     if (baseDevice != classDevice)
     {
         ObDereferenceObject(baseDevice);
     }
 
-    if (foundDevice == NULL && backupDevice != NULL)
+    if (bestDevice == NULL && altDevice != NULL)
     {
-        /* No MouClass in sight: probably a filter sits on top of the class.
-         * Its callback forwards to the class, so it is just as good.
-         */
-        foundDevice = backupDevice;
-        foundService = backupService;
-        foundName = backupName;
-        DbgPrint("ELAN1200: using filter service from %wZ\n", &foundName);
+        bestDevice = altDevice;
+        bestService = altService;
+        DbgPrint("ELAN1200: no MouClass pair, using another driver's service\n");
     }
 
-    if (foundDevice == NULL)
+    if (bestDevice == NULL)
     {
-        DbgPrint("ELAN1200: no connect data found, the pointer stays still\n");
+        DbgPrint("ELAN1200: no connect data anywhere, the pointer stays still\n");
         ObDereferenceObject(fileObject);
         return STATUS_NOT_FOUND;
     }
 
-    Device->ClassDeviceObject = (PDEVICE_OBJECT)foundDevice;
-    Device->ClassService = foundService;
+    Device->ClassDeviceObject = (PDEVICE_OBJECT)bestDevice;
+    Device->ClassService = bestService;
     Device->MouseConnected = TRUE;
     g_MouseClassFileObject = fileObject;    /* released at unload, not now */
 
+    UNREFERENCED_PARAMETER(foundName);
     DbgPrint("ELAN1200: mouse class ready: device %p, service %p\n",
-             foundDevice, foundService);
+             bestDevice, bestService);
     return STATUS_SUCCESS;
 }
 
@@ -1083,6 +1187,15 @@ ElanReadInputReport(
         LONG x = (LONG)(buffer[4] | (buffer[5] << 8));
         LONG y = (LONG)(buffer[6] | (buffer[7] << 8));
 
+        /* TouchReports used to be counted only inside the bursts, so the
+         * heartbeat showed a number that stopped moving while the pad was
+         * still streaming. Both counters now run.
+         */
+        InterlockedIncrement(&Device->TouchReports);
+        if ((buffer[3] & 0x02) != 0)
+        {
+            InterlockedIncrement(&Device->MouseReports);
+        }
         ElanHandleTouch(Device, buffer[3], x, y);
     }
 
