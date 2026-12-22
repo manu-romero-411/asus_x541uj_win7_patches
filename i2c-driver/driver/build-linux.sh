@@ -127,7 +127,7 @@ PY
 
 # --- 5. optional signing ----------------------------------------------------
 if [[ -n "$sign_key" ]]; then
-    python3 "$(dirname "$here")/../../tools/authenticode_sign.py" elan1200.sys "$sign_key" "$sign_cert"
+    python3 "$here/../../tools/authenticode_sign.py" elan1200.sys "$sign_key" "$sign_cert"
 fi
 
 echo "done: $outdir/elan1200.sys"
@@ -137,4 +137,4 @@ echo "done: $outdir/elan1200.sys"
 # NtLoadDriver and fails with STATUS_IMAGE_CHECKSUM_MISMATCH (0xC0000221 ->
 # "error 193") when it does not match. Signing appends to the file, so the
 # checksum has to be recomputed afterwards; this is a hard gate, not advice.
-python3 "$(dirname "$here")/../../tools/pe_checksum.py" --check elan1200.sys
+python3 "$here/../../tools/pe_checksum.py" --check elan1200.sys
