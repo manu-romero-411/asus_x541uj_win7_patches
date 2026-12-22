@@ -11,6 +11,7 @@
 
 #include <ntddk.h>
 #include <wdm.h>
+#include <ntimage.h>
 #include <ntddmou.h>
 #include <kbdmou.h>
 
@@ -221,6 +222,7 @@ typedef struct _ELAN1200_DEVICE
     PDEVICE_OBJECT      ClassDeviceObject;
     PVOID               ClassService;
     BOOLEAN             MouseConnected;
+    ULONG               ClassServiceRva;
     volatile LONG       Injected;
     volatile LONG       Clicks;
     LONG                TouchX;

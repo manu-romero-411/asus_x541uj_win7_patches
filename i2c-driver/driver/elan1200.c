@@ -1028,6 +1028,185 @@ ElanSweepDriver(
  * from PointerClass0 - on this machine the bottom of that stack is a PnP
  * manager PDO - so the only honest answer is to look everywhere.
  */
+/* --- M4 step two: the class service routine, identified by its image -------
+ * There is no port driver on this laptop, so no CONNECT_DATA exists anywhere
+ * to pick up (v34 swept 115 drivers and found nothing). The only remaining
+ * way in is to call MouseClassServiceCallback ourselves, and mouclass.sys
+ * does not export it.
+ *
+ * So it is taken from Microsoft's public symbols, where a function is stored
+ * as an RVA inside one exact build of the image. The RVA is only ever used
+ * when the loaded image matches the build it came from, down to the
+ * timestamp and the size. A mismatch means the entry does not apply and
+ * nothing is called.
+ */
+typedef struct _ELAN_MOUSECLASS_BUILD {
+    ULONG TimeDateStamp;
+    ULONG SizeOfImage;
+    ULONG ServiceRva;
+} ELAN_MOUSECLASS_BUILD;
+
+static const ELAN_MOUSECLASS_BUILD g_MouseClassBuilds[] = {
+    /* TimeDateStamp, SizeOfImage, RVA of MouseClassServiceCallback.
+     * Filled in from the identity this driver reports and the matching
+     * public symbols. Until then there is no entry and nothing is called.
+     */
+    { 0, 0, 0 }
+};
+
+static VOID
+ElanReportMouseClassImage(
+    _In_ PDEVICE_OBJECT ClassDevice,
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    PDRIVER_OBJECT driver;
+    PUCHAR base;
+    PIMAGE_DOS_HEADER dos;
+    PIMAGE_NT_HEADERS64 nt;
+    PIMAGE_DATA_DIRECTORY exportDirectory;
+    ULONG i;
+
+    if (ClassDevice == NULL || !ElanProbeRange(ClassDevice, sizeof(DEVICE_OBJECT)))
+    {
+        return;
+    }
+
+    driver = ClassDevice->DriverObject;
+    if (driver == NULL || driver->DriverStart == NULL || driver->DriverSize == 0)
+    {
+        DbgPrint("ELAN1200: the class driver reports no image\n");
+        return;
+    }
+
+    base = (PUCHAR)driver->DriverStart;
+    if (!ElanProbeRange(base, 0x200))
+    {
+        DbgPrint("ELAN1200: class image headers are not readable\n");
+        return;
+    }
+
+    dos = (PIMAGE_DOS_HEADER)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+    {
+        DbgPrint("ELAN1200: class image has no DOS header\n");
+        return;
+    }
+
+    nt = (PIMAGE_NT_HEADERS64)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+    {
+        DbgPrint("ELAN1200: class image is not a PE32+\n");
+        return;
+    }
+
+    DbgPrint("ELAN1200: class image at %p, size 0x%lx, timestamp 0x%08lx,"
+             " checksum 0x%lx, %u section(s)\n",
+             base, nt->OptionalHeader.SizeOfImage,
+             nt->FileHeader.TimeDateStamp,
+             nt->OptionalHeader.CheckSum,
+             nt->FileHeader.NumberOfSections);
+
+    for (i = 0; i < nt->FileHeader.NumberOfSections && i < 8; i++)
+    {
+        PIMAGE_SECTION_HEADER section =
+            IMAGE_FIRST_SECTION(nt) + i;
+
+        if (!ElanProbeRange(section, sizeof(IMAGE_SECTION_HEADER)))
+        {
+            break;
+        }
+        DbgPrint("ELAN1200:   section %.8s base 0x%lx size 0x%lx\n",
+                 section->Name,
+                 section->VirtualAddress,
+                 section->Misc.VirtualSize);
+    }
+
+    /* The debug directory carries the CodeView record, and that record holds
+     * the exact identity of the matching PDB: its name, its GUID and its age.
+     * With those three the public symbol file can be fetched by anybody, and
+     * the RVA of a private routine can be read out of it.
+     */
+    if (nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG].VirtualAddress != 0)
+    {
+        PIMAGE_DEBUG_DIRECTORY debug = (PIMAGE_DEBUG_DIRECTORY)
+            (base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG].VirtualAddress);
+        ULONG count = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG].Size /
+                      sizeof(IMAGE_DEBUG_DIRECTORY);
+
+        for (i = 0; i < count && i < 8; i++)
+        {
+            PUCHAR record;
+
+            if (!ElanProbeRange(&debug[i], sizeof(IMAGE_DEBUG_DIRECTORY)))
+            {
+                break;
+            }
+            if (debug[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW)
+            {
+                continue;
+            }
+
+            record = base + debug[i].AddressOfRawData;
+            if (!ElanProbeRange(record, 32))
+            {
+                continue;
+            }
+
+            if (record[0] == 'R' && record[1] == 'S' && record[2] == 'D' && record[3] == 'S')
+            {
+                ULONG *guid = (ULONG *)(record + 4);
+                ULONG age = *(ULONG *)(record + 20);
+
+                DbgPrint("ELAN1200: pdb %s guid %08lx%08lx%08lx%08lx age %lu\n",
+                         (char *)(record + 24), guid[0], guid[1], guid[2], guid[3], age);
+            }
+            else
+            {
+                DbgPrint("ELAN1200: debug record is not RSDS (%.4s)\n", record);
+            }
+        }
+    }
+
+    exportDirectory = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (exportDirectory->VirtualAddress != 0 &&
+        ElanProbeRange(base + exportDirectory->VirtualAddress,
+                       sizeof(IMAGE_EXPORT_DIRECTORY)))
+    {
+        PIMAGE_EXPORT_DIRECTORY exports =
+            (PIMAGE_EXPORT_DIRECTORY)(base + exportDirectory->VirtualAddress);
+        DbgPrint("ELAN1200: class image exports %lu name(s)\n",
+                 exports->NumberOfNames);
+    }
+    else
+    {
+        DbgPrint("ELAN1200: class image has no exports at all\n");
+    }
+
+    /* Is this build one we have symbols for? */
+    for (i = 0; i < sizeof(g_MouseClassBuilds) / sizeof(g_MouseClassBuilds[0]); i++)
+    {
+        if (g_MouseClassBuilds[i].TimeDateStamp == 0)
+        {
+            break;
+        }
+        if (g_MouseClassBuilds[i].TimeDateStamp == nt->FileHeader.TimeDateStamp &&
+            g_MouseClassBuilds[i].SizeOfImage == nt->OptionalHeader.SizeOfImage)
+        {
+            Device->ClassDeviceObject = ClassDevice;
+            Device->ClassService = base + g_MouseClassBuilds[i].ServiceRva;
+            Device->MouseConnected = TRUE;
+            Device->ClassServiceRva = g_MouseClassBuilds[i].ServiceRva;
+            DbgPrint("ELAN1200: build matches, class service at %p (rva 0x%lx)\n",
+                     Device->ClassService, Device->ClassServiceRva);
+            return;
+        }
+    }
+
+    DbgPrint("ELAN1200: no symbol entry for this build yet, nothing called\n");
+}
+
 static VOID
 ElanSweepSystem(
     _Inout_ PVOID *BestDevice,
@@ -1154,6 +1333,13 @@ ElanConnectMouseClass(
     if (baseDevice == NULL)
     {
         baseDevice = classDevice;
+    }
+
+    ElanReportMouseClassImage(classDevice, Device);
+    if (Device->MouseConnected)
+    {
+        g_MouseClassFileObject = fileObject;
+        return STATUS_SUCCESS;
     }
 
     DbgPrint("ELAN1200: class device %p (%wZ), base device %p (%wZ)\n",
