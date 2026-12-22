@@ -38,6 +38,11 @@ ElanPower(
     _In_ PIRP Irp
     );
 
+/* The reference that keeps mouclass's device object alive. Released only at
+ * unload: the pointer below is called from the poll DPC for hours.
+ */
+static PFILE_OBJECT g_MouseClassFileObject = NULL;
+
 static NTSTATUS
 ElanCreateClose(
     _In_ PDEVICE_OBJECT DeviceObject,
@@ -730,21 +735,35 @@ ElanConnectMouseClass(
         status = iosb.Status;
     }
 
-    /* IRPs from IoBuildDeviceIoControlRequest belong to whoever built them. */
-    IoFreeIrp(irp);
-
-    ObDereferenceObject(fileObject);
+    /* No IoFreeIrp here. An IRP from IoBuildDeviceIoControlRequest carries
+     * UserIosb, so the I/O manager frees it when it completes. Freeing it by
+     * hand was a double free, and that is the bugcheck v30 hit on startup.
+     */
 
     if (!NT_SUCCESS(status) || connect.ClassService == NULL)
     {
         DbgPrint("ELAN1200: mouse connect FAILED 0x%08lx, service %p\n",
                  status, connect.ClassService);
+        ObDereferenceObject(fileObject);
         return NT_SUCCESS(status) ? STATUS_INVALID_DEVICE_STATE : status;
+    }
+
+    /* Nothing below is worth crashing over: both pointers get called from a
+     * DPC, so they must at least look like kernel addresses.
+     */
+    if ((ULONG_PTR)connect.ClassService < 0xFFFF800000000000ULL ||
+        (ULONG_PTR)connect.ClassDeviceObject < 0xFFFF800000000000ULL)
+    {
+        DbgPrint("ELAN1200: mouse connect gave odd pointers %p / %p, not used\n",
+                 connect.ClassDeviceObject, connect.ClassService);
+        ObDereferenceObject(fileObject);
+        return STATUS_INVALID_DEVICE_STATE;
     }
 
     Device->ClassDeviceObject = connect.ClassDeviceObject;
     Device->ClassService = connect.ClassService;
     Device->MouseConnected = TRUE;
+    g_MouseClassFileObject = fileObject;    /* released at unload, not now */
 
     DbgPrint("ELAN1200: mouse class connected: device %p, service %p\n",
              connect.ClassDeviceObject, connect.ClassService);
@@ -1426,5 +1445,12 @@ ElanUnload(
 {
     UNREFERENCED_PARAMETER(DriverObject);
     DbgPrint("ELAN1200: DriverUnload\n");
+
+    if (g_MouseClassFileObject != NULL)
+    {
+        ObDereferenceObject(g_MouseClassFileObject);
+        g_MouseClassFileObject = NULL;
+    }
+
     ElanLegacyStop();
 }
