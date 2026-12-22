@@ -11,16 +11,16 @@ if errorlevel 1 (
 )
 cd /d "%~dp0"
 set DEST=%SystemRoot%\System32\drivers\elan1200.sys
-set EXPECTED=3C4DEC6D5CFB86ABD46EA84F742801830ED71749FF6981CC13A35B1480CBE375
+set EXPECTED=DF2851E7B93AE1AB976E942F40D888D06C78EF288D3C27AF7CCF982AD8A6FC2D
 set SOURCE=elan1200.sys
 
 if /i "%~1"=="diag" (
     set SOURCE=elan1200-diag.sys
-    set EXPECTED=E61E2D925B2F7C372878C3469CCF1E44E1D22B01700E45C911163B7B532BCDB0
+    set EXPECTED=230FD160567DF51EEB1FBB3DFAD52A4DCCDA56079FF8B79A163AD11A72E2664C
 )
 
 echo ==================================================================
-echo   ELAN1200 v60 - instalacion
+echo   ELAN1200 v61 - instalacion
 echo ==================================================================
 echo.
 echo   Este instalador hace seis cosas:
@@ -126,6 +126,12 @@ if errorlevel 1 (
 ) else (
     echo    hecho. El bloque tiene dueno y Windows ya no lo apaga solo.
 )
+echo    estado del dispositivo ahora mismo:
+wmic path Win32_PnPEntity where "DeviceID like '%%9D61%%'" get ConfigManagerErrorCode,Service /format:list > "%TEMP%\elanownest.txt" 2>&1
+findstr /i /c:"ConfigManagerErrorCode" /c:"Service" "%TEMP%\elanownest.txt"
+del "%TEMP%\elanownest.txt" >nul 2>&1
+echo       0 = con driver y arrancado; 28 = Windows no lo ha instalado;
+echo       39 o 52 = instalado pero no deja cargarlo (firma)
 del "%TEMP%\elanown.txt" >nul 2>&1
 :tras_own
 echo.

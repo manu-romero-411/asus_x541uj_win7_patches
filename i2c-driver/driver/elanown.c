@@ -21,12 +21,19 @@
  * On a system sleep the power IRPs are passed straight down, so _PS3 runs and
  * the machine sleeps properly, and on resume the D0 goes down the same way and
  * the block comes back with _PS0. That is the whole idea.
+ *
+ * v61: the image is signed with the test certificate before it goes in the
+ * zip. Not for loading - elan1200.sys has always loaded unsigned on this
+ * machine - but because this one is installed through SetupAPI (pnputil) and
+ * not through NtLoadDriver, and SetupAPI looks at the signature of the package
+ * before it binds anything. An unsigned package is the shortest explanation
+ * for the code 28 that the device showed after the first try.
  */
 
 #include <ntddk.h>
 
 #define OWN_TAG     'nwOE'
-#define OWN_VERSION "v60"
+#define OWN_VERSION "v61"
 
 typedef struct _OWN_DEVICE_EXTENSION
 {

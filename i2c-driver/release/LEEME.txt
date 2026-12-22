@@ -1,113 +1,97 @@
-ELAN1200 v60 - EL DUENO DEL BLOQUE
-==================================
+ELAN1200 v61 - EL DUENO AHORA VA FIRMADO, Y EL INSTALADOR DICE QUE PASA
+=======================================================================
 
-Que es esto nuevo
+Que paso con la v60
 ---------------------------------------------------------------------------
-La v60 trae un segundo driver, muy pequeno y muy aburrido, que no existia:
-elanown.sys. No lee el touchpad, no mueve el puntero, no toca ni un registro.
-Lo unico que hace es quedarse con el dispositivo 8086:9d61 del que cuelga el
-panel.
+El paquete del dueno no se instalo. El Administrador de dispositivos dejo el
+8086:9d61 con error 28, que significa justo eso: "los controladores de este
+dispositivo no estan instalados". No es que el driver fallara al arrancar, es
+que Windows no llego a ponerselo.
 
-Y eso, que parece nada, es justo lo que faltaba.
+Y el log 41 lo confirma por el otro lado: no aparece ni una sola linea
+ELAN1200OWN, o sea que el driver nuevo no llego a cargarse nunca. El del
+touchpad arranco como siempre a los 25 segundos, se encontro el bloque
+apagado (todo ceros, caps 0x2fc = 0) y se quedo esperando. Nada nuevo, pero
+nada roto.
 
 Por que
 ---------------------------------------------------------------------------
-El bloque I2C despierta y se vuelve a apagar en unos cien milisegundos. En el
-log 39 se ve de libro:
+elan1200.sys se carga con "sc start", o sea con NtLoadDriver, y en este equipo
+eso funciona sin firma desde hace treinta versiones. El dueno, en cambio, se
+instala con pnputil, que pasa por SetupAPI, y SetupAPI mira el paquete entero
+antes de atar nada a un dispositivo. Un paquete sin firma es la explicacion
+mas corta del error 28.
 
-    39.527  LPSS resets 0x204 ... caps 0x2fc = 1
-    39.527  DesignWare type 0x44570140 ...
-    39.591  0x15 reg16 le+stop -> 1e 00 00 01 64 01 ...   (el descriptor)
-    39.726  TX FIFO timeout at byte 0 of 11, TXFLR 0 RXFLR 0
-
-Ciento treinta y cinco milisegundos entre la ultima lectura buena y el primer
-fallo. No hay nada atascado: el bloque se queda sin corriente en mitad de la
-conversacion. Y se queda sin corriente porque, en Windows 7, ese dispositivo
-NO TIENE DRIVER: nadie lo ha reclamado, no hay dueno de su energia, y la
-plataforma lo apaga en cuanto se queda quieto. Da igual lo que escriba el
-driver del touchpad: pierde la carrera contra el apagon, siempre.
-
-Lo unico que alguna vez lo ha despertado es que Windows rearranque el
-dispositivo (quitarle memoria y bus master y devolverselo desde Plug and Play),
-que es lo que paso a las 39.52 del log 39. Y eso solo dura un momento.
-
-Que hace el dueno
+Que cambia la v61
 ---------------------------------------------------------------------------
-Se instala con el instalador de siempre, con pnputil, y se ata al 8086:9d61.
-A partir de ahi:
+1) EL DUENO VA FIRMADO. elanown.sys lleva ahora su firma Authenticode
+   incrustada, hecha con el mismo certificado de pruebas que ya esta en las
+   tiendas de confianza del equipo (el que pone INSTALAR.bat). El driver del
+   touchpad se queda como estaba: ese funciona y no se toca.
 
-- el bloque pasa a estar en D0 y ahi se queda, porque quien decide su energia
-  es el driver nuevo y el driver nuevo no pide nunca D1, D2 ni D3
-- sigue apagandose al suspender el equipo y sigue volviendo al reanudar, que
-  eso lo manda Windows y el dueno lo deja pasar tal cual
-- no reclama memoria, ni interrupciones, ni hilos: no puede pelearse con
-  elan1200.sys, que sigue haciendo su trabajo igual que ayer
-- si no se instala, o si se quita, todo funciona como hasta ahora. No hay
-  dependencia en ninguna direccion: el que lee el panel no sabe que existe
+2) EL INSTALADOR DICE QUE HA PASADO, en el acto. Justo despues de pnputil,
+   pregunta por el dispositivo y escribe su estado:
 
-En el log, cuando este, saldra al arrancar:
+       ConfigManagerErrorCode=0
+       Service=elanown
 
-    ELAN1200OWN: v60: the device is ours, it stays in D0 and nobody switches
-    it off
-    ELAN1200OWN: v60: awake again, the block is kept on from now on
+   0 significa con driver y arrancado. 28, que Windows no lo ha instalado.
+   39 o 52, que lo ha instalado pero no le deja cargarlo, que seria cosa de
+   la firma. Asi no hay que adivinar en la siguiente ronda.
 
-Y lo que de verdad importa, un poco despues:
+3) NUEVO 7-ESTADO-DUENO.BAT. Si sale cualquier cosa que no sea 0, ejecuta ese
+   fichero: hace un informe en el escritorio (estado-elanown.txt) con el
+   dispositivo, el servicio, los paquetes de la tienda, la firma del fichero,
+   el arranque de Windows y las ultimas lineas del registro de instalacion.
+   Con eso se acaba la ronda.
 
-    ELAN1200: DesignWare type 0x44570140 ...
-    ELAN1200: touchpad mode -> 0x00000000
-    ELAN1200: hardware is up: touchpad mode set
-    ELAN1200: polling every 10 ms (controller mode)
-
-Lo de la v59, que sigue
+Que hay que hacer
 ---------------------------------------------------------------------------
-1) LOS VALORES POR DEFECTO, EN TODOS LOS CAMINOS. En el log 39 salia
-   "settings in force: sensitivity 0, smooth 0, natural 0 ...". Los valores por
-   defecto se ponian dentro de la rutina de arranque y el camino muerto no
-   pasa por ahi, asi que si el bloque hubiera llegado a arrancar el puntero se
-   habria movido dx * 0. Ya se ponen siempre.
+1. Descomprime el zip nuevo y ejecuta 1-instalar-y-arrancar.bat (o
+   INSTALAR.bat, si prefieres la de distribucion sin log).
+2. Mira lo que dice el paso del dueno. Tiene que salir 0.
+3. Si sale 0: reinicia, abre DebugView y busca
 
-2) SI EL MODO NO ENTRA, SE REINTENTA: se limpia el bus y se vuelve a pedir
-   hasta tres veces, con 20 ms entre intento e intento.
+       ELAN1200OWN: v61: the device is ours, it stays in D0 and nobody
+       switches it off
 
-3) EL CICLO DE PCI ESPERA DE VERDAD: 1,2 segundos dormidos en D3hot en lugar
-   de 100 ms de espera activa, y al volver primero la memoria y despues la
-   corriente, que es el orden en el que funciono a las 39.52.
+   y luego, lo de siempre. Y la prueba de verdad: diez minutos sin tocar el
+   touchpad.
 
-4) LA REANUDACION SE RECONOCE EN EL ACTO: si el reloj del sistema salta mas de
-   1,5 s, el equipo ha dormido, y el bloque pasa al hilo de ajustes en ese
-   mismo instante en lugar de esperar a que falle una lectura. En el log:
+Si sale 28 otra vez, plan B a mano, que es la via con ventana y boton:
+   Administrador de dispositivos -> 8086:9D61 -> boton derecho ->
+   Actualizar software de controlador -> Buscar software en el equipo ->
+   Elegir de una lista -> Usar disco -> el elanown.inf de esta carpeta.
+En ese camino, Windows pregunta si instalar el controlador aunque no pueda
+verificar el editor: hay que decir que si. Y si aun asi sale 28, ejecuta
+7-estado-dueno.bat y mandame el informe.
 
-       the machine was asleep for 41230 ms: handing the block to the settings thread
-
-5) EL AVISO A PLUG AND PLAY, EN EL INTENTO 5 Y LUEGO CADA 30. Es lo unico que
-   ha despertado el bloque alguna vez.
-
-Como se pone
+Nota honesta
 ---------------------------------------------------------------------------
-La via corta: ejecuta INSTALAR.bat, que ahora hace una cosa mas (darle dueno al
-bloque) y sigue comprobando el hash de cada fichero. Reinicia al final.
+Si el bloqueo no es la firma sino que este Windows no admite un driver de
+funcion para ese dispositivo, lo sabremos con el informe del paso 3, y hay un
+plan C: dejar que el driver del touchpad se defienda solo, reescribiendo el
+estado de energia del bloque cada pocos cientos de milisegundos para que la
+plataforma no llegue a apagarlo. Es mas feo y no es tan fiable, pero se puede
+intentar sin tocar Plug and Play.
 
-La via de las pruebas, con log: ejecuta 1-instalar-y-arrancar.bat, que pone
-elan1200-diag.sys, y luego instala el dueno a mano una sola vez:
-
-    pnputil -i -a elanown.inf
-
-Ojo con una cosa: el paquete del dueno se queda en la tienda de drivers y, si
-Windows no lo acepta, lo dice en pantalla con la razon. Si eso pasa, el
-touchpad sigue funcionando como hasta ahora y no se rompe nada; manda lo que
-salga.
-
-Para quitarlo todo: DESINSTALAR.bat, que ahora tambien quita el paquete del
-dueno y el .sys nuevo.
-
-El fichero elanown.inf NO lleva catalogo. Se instala con el modo de prueba
-activo, igual que el otro, y el .sys va firmado con el mismo certificado de
-pruebas.
-
-Lo de la v57, que sigue
+Lo de la v59 y la v60, que sigue
 ---------------------------------------------------------------------------
-- dos dedos: clic derecho solo si el par esta a menos de medio panel de
-  distancia; un segundo dedo lejos o un tercer dedo dejan el panel en un solo
-  dedo hasta que se levanten todos (clave PairSpread, 50 por defecto)
-- tres lecturas fallidas y se deja de leer
-- la etapa 5 de la v27 ya no revierte el modo touchpad
+- los valores por defecto en todos los caminos (era el "sensitivity 0" del
+  log 39, o sea el puntero que no se movia)
+- tres intentos del modo con limpieza de bus
+- 1,2 segundos dormidos en D3hot, con la memoria antes que la corriente
+- la reanudacion se reconoce por el salto del reloj, en el acto
+- el aviso a Plug and Play en el intento 5 y luego cada 30
+- dos dedos: clic derecho solo si el par esta junto (PairSpread, 50)
+- solo el primer dedo manda
+- el dueno elanown.sys, que no toca nada y solo existe para que el bloque
+  tenga quien lo mantenga encendido
+
+El log 40, para que conste
+---------------------------------------------------------------------------
+Esa sesion, con la v58, arranco con el bloque vivo y funciono 766 segundos:
+2709 informes 0x04, 1283 inyecciones, 6 clics, toques y agarres. Murio a los
+776.32 con "the controller never went idle, STATUS 0xffffffff", dos segundos
+despues del ultimo movimiento. Eso es lo que hay que arreglar, y es lo que
+hace el dueno.

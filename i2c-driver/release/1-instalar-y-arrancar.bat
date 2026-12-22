@@ -8,10 +8,10 @@ if errorlevel 1 (
 )
 cd /d "%~dp0"
 set DEST=%SystemRoot%\System32\drivers\elan1200.sys
-set EXPECTED=E61E2D925B2F7C372878C3469CCF1E44E1D22B01700E45C911163B7B532BCDB0
+set EXPECTED=230FD160567DF51EEB1FBB3DFAD52A4DCCDA56079FF8B79A163AD11A72E2664C
 
 echo ==================================================================
-echo   ELAN1200 v60 - arranque
+echo   ELAN1200 v61 - arranque
 echo ==================================================================
 echo.
 echo   ESTA es la version CON LOG (elan1200-diag.sys), la de las pruebas.
@@ -21,7 +21,7 @@ echo   Abre DebugView como administrador, Capture -^> Capture Kernel,
 echo   y comprueba que ya esta capturando. Luego vuelve aqui.
 echo.
 echo   En el log TIENE que salir esta linea:
-echo       ELAN1200: ***** ELAN1200 v60, built ...
+echo       ELAN1200: ***** ELAN1200 v61, built ...
 echo   Si no sale, el driver que se ha cargado no es este.
 echo.
 pause
@@ -52,7 +52,7 @@ for /f "skip=1 delims=" %%H in ('type "%TEMP%\elan1200hash.txt"') do (
 )
 set H=!H: =!
 if /i "!H!"=="%EXPECTED%" (
-    echo    Hash correcto. Es la v60.
+    echo    Hash correcto. Es la v61.
 ) else (
     echo    OJO: el hash NO coincide con el de esta carpeta.
     echo    Esperado: %EXPECTED%
@@ -82,6 +82,12 @@ if errorlevel 1 (
 ) else (
     echo    hecho: el bloque tiene dueno.
 )
+echo    estado del dispositivo ahora mismo:
+wmic path Win32_PnPEntity where "DeviceID like '%%9D61%%'" get ConfigManagerErrorCode,Service /format:list > "%TEMP%\elanownest.txt" 2>&1
+findstr /i /c:"ConfigManagerErrorCode" /c:"Service" "%TEMP%\elanownest.txt"
+del "%TEMP%\elanownest.txt" >nul 2>&1
+echo       0 = con driver y arrancado; 28 = Windows no lo ha instalado;
+echo       39 o 52 = instalado pero no deja cargarlo (firma)
 del "%TEMP%\elanown.txt" >nul 2>&1
 :own_hecho
 echo.
@@ -103,7 +109,7 @@ echo ==================================================================
 timeout /t 10 /nobreak >nul
 sc query elan1200 | findstr /i "STATE ESTADO"
 echo.
-echo   Mira en DebugView la linea "***** ELAN1200 v60".
+echo   Mira en DebugView la linea "***** ELAN1200 v61".
 echo   Si esta, guarda el log (File -^> Save As) y mandalo.
 echo.
 pause
