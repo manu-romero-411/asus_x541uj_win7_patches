@@ -363,6 +363,7 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             PollHold;              /* reading stopped: block dead */
     ULONG               WakeWaitMs;            /* how long the block may take */
     ULONG               LastKickMs;            /* how long the last PCI cycle took */
+    ULONG               LastWallMs;            /* to notice a sleep in the loop */
     ULONG               BringUpVerdict;
     ULONG               ResumeRestart;         /* ask PnP to restart 00:15.1 */
     ULONG               RestartTries;

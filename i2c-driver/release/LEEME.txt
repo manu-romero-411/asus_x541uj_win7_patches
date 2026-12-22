@@ -1,93 +1,124 @@
-ELAN1200 v58 - EL BLOQUE TARDA EN VOLVER, Y HABIA QUE ESPERARLE
-===============================================================
+ELAN1200 v59 - LA VENTANA DE CIEN MILISEGUNDOS, Y LO QUE FALTA
+==============================================================
 
-Lo que dice el log 38, y no es poco
+Lo que dice el log 39 (esa sesion llevaba la v58)
 ---------------------------------------------------------------------------
-Esa sesion no funciono ni un segundo: ni un solo informe 0x04, el bloque
-apagado desde el arranque. Pero hay dos cosas que si cuentan:
+El bloque desperto una vez, a los 39,5 segundos, justo despues de que Windows
+rearrancara el dispositivo 8086:9d61. Duro poquisimo:
 
-    55.94  recovery: command 0x0406, BAR0 0xfe022004 ...
-    61.64  LPSS resets 0x204: 0x00000000 -> 0x00000007
-    61.64  DesignWare type 0x44570140 ... IC_CON 0x00000063
-    61.70  0x15 reg16 le+stop -> 1e 00 00 01 64 01 ...   (descriptor HID)
-    61.79  TX FIFO timeout at byte 0
-    61.79  touchpad mode -> 0xc00000b5
+    39.516  PCI command 0x0000, BAR0 0xfe022004
+    39.517  PM capability at 0x80, PMCSR 0x000b        <- estaba en D3hot
+    39.527  PCI power state D0 -> D0, PMCSR now 0x0008
+    39.527  LPSS resets 0x204: 0x00000000 -> 0x00000007, caps 0x2fc = 1
+    39.527  DesignWare type 0x44570140 ... tx fifo 64, rx fifo 64
+    39.527  IC_CON 0x00000063 ...
+    39.591  0x15 reg16 le+stop -> 1e 00 00 01 64 01 ...  (descriptor HID)
+    39.726  TX FIFO timeout at byte 0 of 11, TXFLR 0 RXFLR 0
 
-1) Entre las 55.94 y las 61.64 hay 5,7 SEGUNDOS dentro de la rutina de PCI.
-   Eso es el congelon que se nota en el equipo: el acceso al espacio de
-   configuracion de un bloque apagado se toma su tiempo.
+De ahi salen tres cosas.
 
-2) Y al salir de ahi el bloque ESTABA ENCENDIDO. O sea que el ciclo D3hot -> D0
-   si lo despierta: lo que pasa es que tarda segundos, y el driver esperaba
-   20 milisegundos, leia ceros y se rendia. Por eso no se recuperaba solo.
+1) LA VENTANA. Entre las 39.591, que es la ultima lectura buena, y las 39.726,
+   que es el primer fallo, hay 135 milisegundos. En ese hueco el bloque se
+   apago otra vez. O sea que el diagnostico de la v58 ("el controlador tiene
+   el FIFO de transmision atascado") estaba mal: no hay nada atascado, hay un
+   bloque que se apaga a mitad de la conversacion. TXFLR 0, RXFLR 0 y todos
+   los registros a cero son el bloque SIN CORRIENTE, no un FIFO lleno.
 
-3) Cuando por fin habia bloque, la PRIMERA escritura se quedo atascada:
-   "TX FIFO timeout at byte 0". Con el FIFO de transmision lleno el controlador
-   no vuelve a estar listo nunca: TFNF no llega jamas, y de ahi el bloque
-   entero contestando ceros otra vez.
+2) EL DISPARADOR. Lo unico que lo ha despertado nunca es que Windows rearranque
+   el dispositivo: quitarle memoria y bus master, y devolverselo desde Plug and
+   Play. El ciclo que hace el driver por su cuenta, que encuentra el bloque
+   "already in D0" y PMCSR 0x0008, no lo despierta jamas. El resto del log es
+   la prueba: 42.13, 44.33, 46.53, 48.73... siempre lo mismo, y caps 0x2fc = 0.
 
-Que cambia la v58
+3) Y ADEMAS, UN FALLO QUE NO ERA DEL HARDWARE. En el camino muerto el log decia
+
+       settings in force: sensitivity 0, smooth 0, natural 0, right zone 0,
+       tap 0..0 ms ...
+
+   Todo a cero. Los valores por defecto se ponian dentro de la rutina de
+   arranque, y el camino muerto no pasa por ahi. Consecuencia: si el bloque
+   hubiera llegado a arrancar por esa via, el puntero se habria movido
+   dx * 0, o sea nada. Ahi esta el "no se mueve el puntero" de casi todas
+   estas semanas: no era solo el bloque.
+
+Que cambia la v59
 ---------------------------------------------------------------------------
-1) El driver le espera. Despues del ciclo de PCI sondea el identificador del
-   controlador cada 20 ms hasta TRES SEGUNDOS, y lo dice cuando llega:
-       el controlador volvio despues de 5400 ms
-   En los intentos baratos espera 200 ms y sigue.
+1) LOS VALORES POR DEFECTO, EN TODOS LOS CAMINOS. Ahora se ponen al arrancar,
+   al recuperar y en el camino muerto: sensitivity 65, smooth 40, natural 1,
+   zona derecha 50, toque de 45 a 320 ms, y el resto como estaba.
 
-2) Se acabo el congelon de cada dos segundos. El ciclo de PCI (lo caro, lo que
-   congela) se hace en el primer intento y despues uno de cada treinta, o sea
-   mas o menos cada minuto. Los otros veintinueve intentos son una lectura del
-   identificador, que no cuesta nada ni puede atascar nada. Y el ciclo se
-   cronometra: si tarda mas de 100 ms lo dice:
-       recovery: the PCI cycle took 5710 ms
+2) SI EL MODO NO ENTRA, SE REINTENTA. Se limpia el bus y se vuelve a pedir
+   hasta tres veces seguidas, con 20 ms entre intento e intento, en lugar de
+   rendirse a la primera.
 
-3) El atasco del FIFO se limpia. El controlador tiene un bit de ABORTO
-   (IC_ENABLE bit 1, existe desde la version 1.11 y este es 1.21): vacia los
-   dos FIFO, termina la transferencia y devuelve el bloque a reposo. Ahora se
-   usa en cuanto una transferencia falla, al inicializar y al resetear.
+3) EL CICLO DE PCI ESPERA DE VERDAD. Antes eran 100 ms de espera activa en
+   D3hot; ahora se duerme 1,2 segundos, y al volver se devuelve primero la
+   memoria y despues la corriente, que es el orden exacto en el que funciono
+   a las 39.52. Es una espera dormida: el equipo no se nota.
 
-4) Y ademas se limpia el BUS: nueve relojes contra una direccion donde no hay
-   nadie (0x7f) y un STOP, que es lo que libera a un esclavo que se quedo con
-   SDA abajo a mitad de byte. Si la escritura del modo falla, se limpia el bus
-   y se reintenta una vez en el mismo intento.
+4) LA REANUDACION SE RECONOCE EN EL ACTO. El bucle de sondeo tiene que latir
+   cada 10 ms; si el reloj del sistema salta mas de 1,5 s, es que el equipo ha
+   dormido. Entonces no se espera a que falle ninguna lectura: el bloque pasa
+   al hilo de ajustes en ese mismo instante, que es justo cuando esta en D3hot
+   y dispuesto a despertar. En el log saldra
 
-5) No se miente. La v54 ponia "hardware is up: mode write refused" y arrancaba
-   el bucle sin nada que leer. Ahora, si el modo no entra, el hardware NO esta
-   arriba y se sigue llamando.
+       the machine was asleep for 41230 ms: handing the block to the settings thread
 
-6) Se llama durante MEDIA HORA, no dos minutos: en este log el bloque volvio
-   solo a los 55 segundos y el driver ya se habia cansado.
+5) EL AVISO A PLUG AND PLAY, ANTES Y MAS VECES. Se da en el intento 5 y luego
+   cada 30. Es lo unico que alguna vez ha despertado el bloque.
 
-7) El aviso a Plug and Play para rearrancar el dispositivo 8086:9d61 tambien
-   se da en este camino (antes solo en el de recuperacion), cada treinta
-   llamadas y como mucho tres veces.
+6) EL BANNER dice "lo intentara otra vez cada 2 segundos, media hora", asi que
+   en el log se ve a la primera que version esta puesta.
 
 Que tiene que salir en el log si el bloque vuelve
 ---------------------------------------------------------------------------
-    --- hardware attempt 1, full PCI cycle ---
-    recovery: the PCI cycle took 5710 ms
-    el controlador volvio despues de 5400 ms
+    --- hardware attempt N ---
+    recovery: command 0x0006, BAR0 ...
     DesignWare type 0x44570140 ...
     touchpad mode -> 0x00000000
     hardware is up: touchpad mode set
     polling every 10 ms (controller mode)
-    ... y el puntero moviendose
+    y el puntero moviendose
 
-Si sale "the block answers but the pad does not take the mode", el bloque esta
-bien y el que no contesta es el panel: entonces toca mirar el bus, y el log
-traera "bus recovery done" entre intento e intento.
+Si sale "TX FIFO timeout at byte 0 ... the controller is stuck" otra vez, con
+TXFLR 0, y despues de eso todo a cero, es la ventana de 100 ms y no hay nada
+que arreglar por registros.
 
-La prueba de los 30 segundos sigue en pie
+Lo que de verdad hace falta, y por que
 ---------------------------------------------------------------------------
-Con el panel muerto: Administrador de dispositivos -> 8086:9D61 ->
-Deshabilitar -> Habilitar. Si con eso vuelve, esta confirmado que el bloque
-necesita que alguien lo arranque, y la solucion definitiva es un driver
-pequeno que se quede con ese dispositivo para que Windows lo encienda solo al
-reanudar. Con eso contestado, lo monto.
+Con estos datos, el problema ya no es de registros: es que NADIE SE HA QUEDADO
+CON EL DISPOSITIVO. El bloque 8086:9d61 no tiene driver en Windows 7, y la
+plataforma lo apaga en cuanto se queda quieto. Cualquier cosa que escriba el
+driver pierde la carrera contra ese apagado.
+
+La solucion es un driver pequeno que se quede con ese dispositivo y no haga
+nada: ni memoria, ni hilos, ni registros. Solo existir, para que sea el dueno y
+Windows lo encienda al reanudar y no lo deje apagar. El resto (este driver, el
+que lee el panel) se queda igual, como esta ahora.
+
+Antes de montarlo, la prueba de los 30 segundos, que ya no tiene excusa:
+
+    1) Arranca el equipo y espera a que el log diga "not up yet".
+    2) Administrador de dispositivos -> ver -> Mostrar dispositivos ocultos.
+    3) Busca 8086:9D61 (o "Dispositivo desconocido" del bus Intel I2C).
+    4) Boton derecho -> Deshabilitar. Espera 5 segundos.
+    5) Boton derecho -> Habilitar. Espera 10 segundos.
+    6) Mira el log: si el touchpad vuelve aunque sea un momento, esta
+       confirmado, y la v60 es el driver dueno.
+
+Si en el paso 3 no aparece nada con ese nombre, dimelo y te digo como buscarlo
+por el identificador de hardware.
 
 Lo de la v57, que sigue
 ---------------------------------------------------------------------------
 - dos dedos: clic derecho solo si el par esta a menos de medio panel de
-  distancia, y un segundo dedo lejos o un tercer dedo dejan el panel en un
-  solo dedo hasta que se levanten todos (clave PairSpread, 50 por defecto)
+  distancia; un segundo dedo lejos o un tercer dedo dejan el panel en un solo
+  dedo hasta que se levanten todos (clave PairSpread, 50 por defecto)
 - tres lecturas fallidas y se deja de leer
 - la etapa 5 de la v27 ya no revierte el modo touchpad
+
+Como se pone
+---------------------------------------------------------------------------
+Copia el .sys nuevo encima del viejo (o usa INSTALAR.bat) y reinicia. Esta
+version no necesita desinstalar nada: el .sys es el mismo nombre y la misma
+firma.

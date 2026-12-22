@@ -89,6 +89,22 @@ DwAbortTransfer(
     DwWrite(Device, DW_IC_ENABLE, 1);
 }
 
+/* v59: waiting a second and a bit for the platform to really switch the block
+ * off is a sleep, not a spin: the caller is the settings thread at passive
+ * level and there is no reason for the machine to feel it. Everything that
+ * calls ElanPciKick runs from that thread, never from a DPC.
+ */
+static VOID
+DwSleepMs(
+    _In_ ULONG Milliseconds
+    )
+{
+    LARGE_INTEGER interval;
+
+    interval.QuadPart = -((LONGLONG)Milliseconds * 10000);
+    KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
 /* Nine clocks with nobody at the other end, which is what frees a slave that
  * was left holding SDA low in the middle of a byte. Done with the controller
  * itself: a write to an address that nobody claims still clocks out every bit
@@ -281,7 +297,7 @@ ElanPciKick(
     ULONG probe;
     ULONG size0;
     ULONG size1;
-    ULONG started;
+    ULONGLONG started;
 
     started = KeQueryInterruptTime();
 
@@ -325,10 +341,22 @@ ElanPciKick(
 
     pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
     ElanPciCfgWriteDword(DevFn, pmcsr_off, (pmcsr & ~0x3UL) | 0x3);
-    KeStallExecutionProcessor(100000);      /* 100 ms in D3hot */
+
+    /* v59: the only time the block came back (log 39, 39.51) the device had
+     * been sitting in D3hot for minutes, not for the hundred milliseconds
+     * used here before. The platform has to really switch the block off for
+     * the write that brings it back to D0 to run the power-on sequence, so
+     * give it a second and a bit - asleep, not spinning.
+     */
+    DwSleepMs(1200);
+
     pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
+
+    /* memory decode first, then D0: that is the order in which it worked */
+    ElanPciCfgWriteDword(DevFn, 0x04, cmd | 0x0006UL);
+    KeStallExecutionProcessor(1000);
     ElanPciCfgWriteDword(DevFn, pmcsr_off, pmcsr & ~0x3UL);
-    KeStallExecutionProcessor(20000);       /* 20 ms to settle */
+    DwSleepMs(100);
     pmcsr = ElanPciCfgReadDword(DevFn, pmcsr_off);
 
     /* --- what does the BAR say its size is now? -------------------------- */

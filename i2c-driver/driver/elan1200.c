@@ -151,6 +151,11 @@ ElanTryBringUp(
     _Inout_ PELAN1200_DEVICE Device
     );
 
+static VOID
+ElanSetDefaults(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
 static NTSTATUS
 ElanPadToTouchpad(
     _Inout_ PELAN1200_DEVICE Device
@@ -530,11 +535,12 @@ ElanLegacyStart(
 
     keep_device->NeedsBringUp = TRUE;
     keep_device->Started = TRUE;
+    ElanSetDefaults(keep_device);       /* v59: sane values before it answers */
     g_LegacyDevice = keep_device;
 
     DbgPrint("ELAN1200: ============================================\n");
     DbgPrint("ELAN1200: el controlador no contesta, pero el driver queda cargado\n");
-    DbgPrint("ELAN1200: lo intentara otra vez cada 2 segundos, 60 veces\n");
+    DbgPrint("ELAN1200: lo intentara otra vez cada 2 segundos, media hora\n");
     DbgPrint("ELAN1200: ============================================\n");
 
     ElanStartConfigThread(keep_device);
@@ -1923,7 +1929,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v58"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v59"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2841,6 +2847,51 @@ ElanDumpReportDescriptor(
     ExFreePoolWithTag(buffer, ELAN1200_TAG);
 }
 
+/* v59: the defaults used to be set inside ElanBringUp, which only runs when
+ * the pad answers on the very first try. The log 39 shows what that costs:
+ *
+ *     settings in force: sensitivity 0, smooth 0, natural 0, right zone 0,
+ *     tap 0..0 ms / 0 units ...
+ *
+ * On a machine where the block came back later, the driver would have been
+ * moving the pointer by dx * 0 and clamping every step to zero: the pad would
+ * work and the pointer would still not move, which is the same symptom we
+ * have been chasing for ten versions.
+ */
+static VOID
+ElanSetDefaults(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    Device->NaturalScroll = 1;
+    Device->Sensitivity = 65;
+    Device->Smooth = 40;
+    Device->MaxStep = 400;
+    Device->ButtonSlop = 60;
+    Device->Diagnose = 0;
+    Device->PalmHoldMs = 1200;
+    Device->PalmBreak = 300;
+    Device->DragWindowMs = 450;     /* ELAN_DRAG_WINDOW_MS, see below */
+    Device->DragStartMove = 110;    /* ELAN_DRAG_START_MOVE */
+    Device->TopGuard = 15;
+    Device->DoubleTapMs = 600;
+    Device->DoubleTapArea = 300;
+    Device->PalmSize = 110;
+    Device->RightZone = 50;
+    Device->ButtonBand = 85;
+    Device->TapHoldMs = 150;
+    Device->TapMinMs = 45;
+    Device->TapMaxMs = 320;
+    Device->TapMaxMove = 55;
+    Device->TypingGuardMs = 200;
+    Device->InertiaOn = 1;
+    Device->PairSpread = 50;
+    if (Device->ResumeRestart == 0)
+    {
+        Device->ResumeRestart = 1;
+    }
+}
+
 static VOID
 ElanStartPolling(
     _Inout_ PELAN1200_DEVICE Device
@@ -2875,6 +2926,7 @@ ElanTryBringUp(
 {
     NTSTATUS status;
     BOOLEAN kick;
+    ULONG tries;
 
     if (Device->BringUpTries >= 900)
     {
@@ -2910,8 +2962,9 @@ ElanTryBringUp(
                  kick ? ", full PCI cycle" : ", knocking only");
     }
 
-    if ((Device->BringUpTries % 30) == 15 && Device->ResumeRestart != 0 &&
-        Device->RestartTries < 3)
+    if ((Device->BringUpTries == 5 ||
+         (Device->BringUpTries % 30) == 15) &&
+        Device->ResumeRestart != 0 && Device->RestartTries < 3)
     {
         Device->RestartTries++;
         ElanRestartControllerDevice(Device);
@@ -2925,15 +2978,16 @@ ElanTryBringUp(
 
     status = ElanEnterTouchpadMode(Device, 1);
 
-    if (!NT_SUCCESS(status))
+    /* v58/v59: the write that timed out in the logs leaves the controller
+     * with a full FIFO, and the block itself needs a moment after power-on.
+     * Clean the bus and try twice more before calling the pad absent.
+     */
+    for (tries = 0; !NT_SUCCESS(status) && tries < 2; tries++)
     {
-        /* v58: the write that timed out in the log 38 left the controller
-         * with a full FIFO. Clean the bus and give it one more go before
-         * calling the pad absent.
-         */
         DbgPrint("ELAN1200: touchpad mode -> 0x%08lx, cleaning the bus and"
-                 " trying once more\n", status);
+                 " trying again\n", status);
         ElanBusRecovery(Device);
+        ElanDelayMs(20);
         status = ElanEnterTouchpadMode(Device, 1);
     }
 
@@ -4310,6 +4364,43 @@ ElanPollDpc(
 
     if (device->Started && !device->PollHold)
     {
+        /* v59: is this the first tick after a sleep?
+         *
+         * The clock the system keeps for wall time does jump by the length of
+         * the sleep, and this loop is meant to tick every ten milliseconds. A
+         * jump of more than a second and a half is a resume, and right then
+         * the block is in exactly the state that has been seen to come back -
+         * D3hot, decode off - so hand it to the settings thread at once
+         * instead of reading a dead register a few times first.
+         */
+        {
+            LARGE_INTEGER now;
+            ULONG wall;
+
+            KeQuerySystemTime(&now);
+            wall = (ULONG)(now.QuadPart / 10000);        /* milliseconds */
+
+            if (device->LastWallMs != 0)
+            {
+                ULONG gap = wall - device->LastWallMs;
+
+                if (gap > 1500)
+                {
+                    DbgPrint("ELAN1200: the machine was asleep for %lu ms:"
+                             " handing the block to the settings thread\n", gap);
+
+                    device->FailStreak = ELAN_READ_FAIL_STOP;
+                    device->RecoverTries = 0;
+                    device->RecoverRequested = TRUE;
+                    device->PollHold = TRUE;
+                    device->LastWallMs = wall;
+                    return;             /* timer not rearmed: the thread takes over */
+                }
+            }
+
+            device->LastWallMs = wall;
+        }
+
         /* every 10 ms, so a click held back for TapHoldMs leaves on time even
          * when the pad is silent
          */
@@ -4508,44 +4599,14 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
-    Device->NaturalScroll = 1;
+    ElanSetDefaults(Device);
+
     /* v50: the pad is 3200 units across, about 103 mm, so one unit is 0.032
      * mm. At 100 the cursor moves one pixel per unit: 31 pixels per mm, the
-     * same as a touchpad under Linux at speed 1, and the same as an 800 dpi
-     * mouse. The old 35 was a third of that and felt like dragging; the next
-     * try at 100 was too much, so 65 sits between the two: 20 px per mm.
+     * same as a touchpad under Linux at speed 1. 65 sits between the old 35
+     * and that. A fingertip reads 68 to 86 in the size bytes and the biggest
+     * contact ever seen is 215, so PalmSize 110 is above every finger.
      */
-    Device->Sensitivity = 65;
-    Device->Smooth = 40;            /* fraction of the step that is held back */
-    Device->MaxStep = 400;          /* 13 mm in one report: no real finger */
-    Device->ButtonSlop = 60;        /* travel ignored while a button is down */
-    Device->Diagnose = 0;           /* the v27 probing stages stay off */
-    Device->PalmHoldMs = 1200;      /* the palm latch outlives the last palm read */
-    Device->PalmBreak = 300;        /* a finger travelling 10 mm ends it */
-    Device->DragWindowMs = ELAN_DRAG_WINDOW_MS;  /* a grab has to start this soon */
-    Device->DragStartMove = ELAN_DRAG_START_MOVE;/* and move at least this far */
-    Device->TopGuard = 15;          /* distrust the top band: the resting hand */
-    Device->DoubleTapMs = 600;      /* how close in time two taps have to be */
-    Device->DoubleTapArea = 300;    /* and how close on the pad, about 10 mm */
-    /* A fingertip reads 68 to 86 in the size bytes; the biggest contact seen
-     * anywhere is 215, on a slide near the left edge. 110 sits above every
-     * finger measured so far and below that, so a contact that big is not
-     * going to move the pointer or click.
-     */
-    Device->PalmSize = 110;
-    Device->RightZone = 50;         /* the pad's own line, split in the middle */
-    Device->PairSpread = 50;        /* a pair is closer than half the width */
-    if (Device->ResumeRestart == 0)
-    {
-        Device->ResumeRestart = 1;  /* v57: one PnP restart after a bad resume */
-    }
-    Device->ButtonBand = 85;        /* only the bottom strip holds buttons */
-    Device->TapHoldMs = 150;        /* the click is held back this long */
-    Device->TapMinMs = 45;
-    Device->TapMaxMs = 320;
-    Device->TapMaxMove = 55;
-    Device->TypingGuardMs = 200;    /* pad asleep right after a keypress */
-    Device->InertiaOn = 1;
 
     DbgPrint("ELAN1200: ***** ELAN1200 %s, built %s %s *****\n",
              ELAN_VERSION, __DATE__, __TIME__);

@@ -20,7 +20,7 @@ if /i "%~1"=="diag" (
 )
 
 echo ==================================================================
-echo   ELAN1200 v58 - instalacion
+echo   ELAN1200 v59 - instalacion
 echo ==================================================================
 echo.
 echo   Este instalador hace cinco cosas:
