@@ -121,10 +121,6 @@ ElanSweepSystem(
     _Inout_ PVOID *AltService
     );
 
-static VOID
-ElanInstallKeyboardHook(
-    VOID
-    );
 
 static VOID
 ElanRemoveKeyboardHook(
@@ -954,6 +950,16 @@ static volatile LONG g_LastKeyTick;
 static PVOID         g_KbdSlot;
 static PVOID         g_KbdOriginal;
 
+/* The images and the two driver objects of the PS/2 input stack, picked up
+ * while walking the drivers. Needed for the second pass, below.
+ */
+static PVOID         g_KbdImageBase;
+static ULONG         g_KbdImageSize;
+static PVOID         g_I8042ImageBase;
+static ULONG         g_I8042ImageSize;
+static PDRIVER_OBJECT g_KbdDriver;
+static PDRIVER_OBJECT g_I8042Driver;
+
 static BOOLEAN
 ElanFirstSweep(
     _In_ PVOID Extension
@@ -1123,6 +1129,19 @@ ElanSweepDriver(
         count++;
     }
 
+    if (ElanDriverNameIs(&DriverObject->DriverName, L"kbdclass"))
+    {
+        g_KbdDriver = DriverObject;
+        g_KbdImageBase = DriverObject->DriverStart;
+        g_KbdImageSize = DriverObject->DriverSize;
+    }
+    else if (ElanDriverNameIs(&DriverObject->DriverName, L"i8042prt"))
+    {
+        g_I8042Driver = DriverObject;
+        g_I8042ImageBase = DriverObject->DriverStart;
+        g_I8042ImageSize = DriverObject->DriverSize;
+    }
+
     /* Only the drivers in the input path are worth a line each: the sweep
      * covers a hundred and fifteen of them and the rest are noise.
      */
@@ -1198,6 +1217,142 @@ ElanKeyboardService(
     }
 }
 
+/* The first sweep wants a pair where the device belongs to the same driver as
+ * the service, which is what found the mouse's connect data. The keyboard's
+ * is stored the other way round: the port device with a pointer into
+ * kbdclass, so that rule never matches and the typing guard stayed off (v44
+ * and v45 both logged "no KbdClass service found"). This pass accepts either
+ * shape, as long as the device is one of the two input drivers and the
+ * pointer lands inside kbdclass's own image.
+ */
+static BOOLEAN
+ElanIsKbdService(
+    _In_ PVOID Candidate
+    )
+{
+    if (g_KbdImageBase == NULL || g_KbdImageSize == 0)
+    {
+        return FALSE;
+    }
+    return (ULONG_PTR)Candidate > (ULONG_PTR)g_KbdImageBase &&
+           (ULONG_PTR)Candidate < (ULONG_PTR)g_KbdImageBase + g_KbdImageSize;
+}
+
+static BOOLEAN
+ElanIsInputStackDevice(
+    _In_ PVOID Candidate
+    )
+{
+    PDEVICE_OBJECT device = (PDEVICE_OBJECT)Candidate;
+    PDRIVER_OBJECT driver;
+
+    if (!ElanProbeRange(Candidate, sizeof(DEVICE_OBJECT)))
+    {
+        return FALSE;
+    }
+    if (device->Type != IO_TYPE_DEVICE || device->Size != sizeof(DEVICE_OBJECT))
+    {
+        return FALSE;
+    }
+
+    driver = device->DriverObject;
+    if (!ElanProbeRange(driver, sizeof(DRIVER_OBJECT)) || driver->Type != IO_TYPE_DRIVER)
+    {
+        return FALSE;
+    }
+
+    return (BOOLEAN)((PVOID)driver->DriverStart == g_KbdImageBase ||
+                     (PVOID)driver->DriverStart == g_I8042ImageBase);
+}
+
+static VOID
+ElanScanExtensionForKeyboard(
+    _In_ PVOID Extension,
+    _In_ const char *Who
+    )
+{
+    PUCHAR ext = (PUCHAR)Extension;
+    ULONG offset;
+
+    if (ext == NULL)
+    {
+        return;
+    }
+
+    for (offset = 0; offset + 2 * sizeof(PVOID) <= 0x4000; offset += sizeof(PVOID))
+    {
+        PUCHAR here = ext + offset;
+        PVOID first;
+        PVOID second;
+
+        if (g_KbdSlot != NULL)
+        {
+            return;
+        }
+        if (!MmIsAddressValid(here) ||
+            !MmIsAddressValid(here + 2 * sizeof(PVOID) - 1))
+        {
+            break;
+        }
+
+        first = *(PVOID *)here;
+        second = *(PVOID *)(here + sizeof(PVOID));
+
+        if (ElanIsInputStackDevice(first) && ElanIsKbdService(second))
+        {
+            g_KbdSlot = here + sizeof(PVOID);
+            g_KbdOriginal = second;
+            DbgPrint("ELAN1200: keyboard service in %s +0x%lx: device %p, service %p\n",
+                     Who, offset, first, second);
+            return;
+        }
+        if (ElanIsInputStackDevice(second) && ElanIsKbdService(first))
+        {
+            g_KbdSlot = here;
+            g_KbdOriginal = first;
+            DbgPrint("ELAN1200: keyboard service in %s +0x%lx: device %p, service %p\n",
+                     Who, offset, second, first);
+            return;
+        }
+    }
+}
+
+static VOID
+ElanScanDriverForKeyboard(
+    _In_ PDRIVER_OBJECT Driver,
+    _In_ const char *Who
+    )
+{
+    PDEVICE_OBJECT device;
+    ULONG count = 0;
+
+    if (Driver == NULL || !ElanProbeRange(Driver, sizeof(DRIVER_OBJECT)))
+    {
+        return;
+    }
+
+    for (device = Driver->DeviceObject; device != NULL && count < 16;
+         device = device->NextDevice)
+    {
+        if (!ElanProbeRange(device, sizeof(DEVICE_OBJECT)))
+        {
+            break;
+        }
+        ElanScanExtensionForKeyboard(device->DeviceExtension, Who);
+
+        if (device->AttachedDevice != NULL &&
+            ElanProbeRange(device->AttachedDevice, sizeof(DEVICE_OBJECT)))
+        {
+            ElanScanExtensionForKeyboard(device->AttachedDevice->DeviceExtension, Who);
+        }
+        count++;
+    }
+}
+
+static VOID
+ElanInstallKeyboardHook(
+    VOID
+    );
 static VOID
 ElanInstallKeyboardHook(
     VOID
@@ -1267,6 +1422,14 @@ ElanFindKeyboardClass(
 
     DbgPrint("ELAN1200: --- looking for the keyboard service ---\n");
     ElanSweepSystem(&bestDevice, &bestService, &altDevice, &altService);
+
+    if (g_KbdSlot == NULL)
+    {
+        DbgPrint("ELAN1200: --- second pass over the ps/2 stacks ---\n");
+        ElanScanDriverForKeyboard(g_I8042Driver, "i8042prt");
+        ElanScanDriverForKeyboard(g_KbdDriver, "kbdclass");
+    }
+
     ElanInstallKeyboardHook();
 }
 
@@ -1636,7 +1799,7 @@ ElanConnectMouseClass(
 }
 
 #define ELAN_SCROLL_NOTCH   60      /* pad units per wheel notch */
-#define ELAN_VERSION        "v44"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v46"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -1770,6 +1933,17 @@ ElanRefreshSettings(
                      Device->RightZone, value);
         }
         Device->RightZone = value;
+    }
+
+    value = Device->ButtonBand;
+    if (ElanReadDword(L"ButtonBand", &value) && value >= 50 && value <= 100)
+    {
+        if (value != Device->ButtonBand && Announce)
+        {
+            DbgPrint("ELAN1200: button band from %lu -> %lu percent\n",
+                     Device->ButtonBand, value);
+        }
+        Device->ButtonBand = value;
     }
 
     value = Device->TapMaxMs;
@@ -2029,6 +2203,7 @@ ElanDumpFrame(
 }
 
 #define ELAN_PAD_WIDTH          3200
+#define ELAN_PAD_HEIGHT         2198
 #define ELAN_CONTACT_STALE_MS   120     /* no frame for this long = finger gone */
 /* The real taps in the logs run 55 to 132 ms and move under thirty pad
  * units, and the ones that were thrown away sat just outside the old window:
@@ -2111,6 +2286,7 @@ ElanHandleButtons(
     {
         ULONG now = (ULONG)(KeQueryInterruptTime() / 10000);
         LONG x = -1;
+        LONG y = -1;
         UCHAR kind = right ? 1 : 0;
 
         if (!right && Device->RightZone < 100)
@@ -2118,14 +2294,22 @@ ElanHandleButtons(
             if (ElanContactLive(Device, 0, now))
             {
                 x = Device->ContactsX[0];
+                y = Device->ContactsY[0];
             }
             if (ElanContactLive(Device, 1, now) &&
                 (x < 0 || Device->ContactsMs[1] >= Device->ContactsMs[0]))
             {
                 x = Device->ContactsX[1];
+                y = Device->ContactsY[1];
             }
 
+            /* The pad has its button areas drawn on it: the bottom strip,
+             * split in the middle. A press up in the surface is a left click
+             * wherever it lands, which is what the drawing says.
+             */
             if (x >= 0 &&
+                (Device->ButtonBand >= 100 ||
+                 ((ULONG)y * 100) / ELAN_PAD_HEIGHT >= Device->ButtonBand) &&
                 ((ULONG)x * 100) / ELAN_PAD_WIDTH >= Device->RightZone)
             {
                 kind = 1;
@@ -2141,8 +2325,9 @@ ElanHandleButtons(
         Device->DragCandidate = FALSE;
         Device->FingerDown = FALSE;
 
-        DbgPrint("ELAN1200: physical press at %ld of %d -> %s click\n",
-                 x, ELAN_PAD_WIDTH, kind ? "right" : "left");
+        DbgPrint("ELAN1200: physical press at %ld,%ld of %d,%d -> %s click\n",
+                 x, y, ELAN_PAD_WIDTH, ELAN_PAD_HEIGHT,
+                 kind ? "right" : "left");
 
         ElanQueueAction(Device, 0, 0,
                         kind ? MOUSE_RIGHT_BUTTON_DOWN : MOUSE_LEFT_BUTTON_DOWN, 0);
@@ -2272,6 +2457,17 @@ ElanMovePointer(
     if (outX < -48) outX = -48;
     if (outY > 48)  outY = 48;
     if (outY < -48) outY = -48;
+
+    /* While a single finger is down and no button is held, the travel is also
+     * remembered. If the contact turns out to be a tap the pointer is put
+     * back where it was, so a click never lands a few pixels away from where
+     * it was aimed. That is the "too sensitive when clicking" feeling.
+     */
+    if (Device->FingerDown && !Device->Dragging && Device->HeldButtons == 0)
+    {
+        Device->TapAccX += outX;
+        Device->TapAccY += outY;
+    }
 
     ElanInjectMouse(Device, outX, outY, 0);
 }
@@ -2574,6 +2770,14 @@ ElanHandleTouch(
 
             if (tap)
             {
+                if (Device->TapAccX != 0 || Device->TapAccY != 0)
+                {
+                    DbgPrint("ELAN1200: tap, pointer put back %ld,%ld\n",
+                             Device->TapAccX, Device->TapAccY);
+                    ElanInjectMouse(Device, -Device->TapAccX, -Device->TapAccY, 0);
+                }
+                Device->TapAccX = 0;
+                Device->TapAccY = 0;
                 Device->PendingTap = TRUE;
                 Device->PendingTapMs = now;
                 Device->LastTapMs = now;
@@ -2662,6 +2866,8 @@ ElanHandleTouch(
         Device->RemY = 0;
 
         Device->FingerDown = TRUE;
+        Device->TapAccX = 0;
+        Device->TapAccY = 0;
         Device->TouchDownMs = now;
         Device->TouchMoved = 0;
         Device->TouchX = X;
@@ -3006,7 +3212,8 @@ ElanBringUp(
 
     Device->NaturalScroll = 1;
     Device->Sensitivity = 40;      /* 50 felt fast on this pad */
-    Device->RightZone = 60;         /* right 40 percent is a right click */
+    Device->RightZone = 50;         /* the pad's own line, split in the middle */
+    Device->ButtonBand = 85;        /* only the bottom strip holds buttons */
     Device->TapHoldMs = 150;        /* the click is held back this long */
     Device->TapMinMs = 45;
     Device->TapMaxMs = 320;
