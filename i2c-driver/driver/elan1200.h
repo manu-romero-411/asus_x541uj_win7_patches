@@ -11,6 +11,8 @@
 
 #include <ntddk.h>
 #include <wdm.h>
+#include <ntddmou.h>
+#include <kbdmou.h>
 
 /* --- SAL compatibility -------------------------------------------------
  * WDK 7.1 (and VS2008's sal.h) only ship SAL 1.0: __in / __out / __inout.
@@ -214,6 +216,18 @@ typedef struct _ELAN1200_DEVICE
     ULONG               ReportChanges;
     volatile LONG       TouchReports;
     volatile LONG       MouseReports;
+
+    /* mouse class connection: this is what turns the pad into a pointer */
+    PDEVICE_OBJECT      ClassDeviceObject;
+    PVOID               ClassService;
+    BOOLEAN             MouseConnected;
+    volatile LONG       Injected;
+    volatile LONG       Clicks;
+    LONG                TouchX;
+    LONG                TouchY;
+    LONG                TouchMoved;
+    ULONG               TouchDownMs;
+    BOOLEAN             FingerDown;
     UCHAR               LastReport[ELAN_MAX_INPUT_LEN];
 
     /* polled fallback */
@@ -284,6 +298,14 @@ ElanI2cTransfer(
     _In_ ULONG TxLen,
     _Out_writes_bytes_opt_(RxLen) PUCHAR RxBuffer,
     _In_ ULONG RxLen
+    );
+
+VOID
+ElanInjectMouse(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY,
+    USHORT Buttons
     );
 
 NTSTATUS

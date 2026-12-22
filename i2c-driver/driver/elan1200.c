@@ -658,6 +658,203 @@ ElanReportDpc(
     ElanReadInputReport(device);
 }
 
+/* --- M4: hand the finger to the mouse class -------------------------------
+ * A port driver talks to the class driver through IOCTL_INTERNAL_MOUSE_CONNECT
+ * (kbdmou.h): the class answers with its device object and the service
+ * routine that queues MOUSE_INPUT_DATA. That is the documented way in and it
+ * is what i8042prt and mouhid do, so the driver stays a legacy service with
+ * no INF, no PnP and no filter to install.
+ */
+static NTSTATUS
+ElanConnectMouseClass(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    UNICODE_STRING name;
+    UNICODE_STRING mouclassName;
+    PFILE_OBJECT fileObject = NULL;
+    PDEVICE_OBJECT classDevice = NULL;
+    PDEVICE_OBJECT target;
+    PDEVICE_OBJECT lower;
+    PDRIVER_OBJECT driver;
+    KEVENT event;
+    IO_STATUS_BLOCK iosb;
+    PIRP irp;
+    CONNECT_DATA connect;
+    NTSTATUS status;
+
+    RtlInitUnicodeString(&name, L"\\Device\\PointerClass0");
+    RtlInitUnicodeString(&mouclassName, L"\\Driver\\MouClass");
+
+    status = IoGetDeviceObjectPointer(&name, FILE_READ_DATA,
+                                      &fileObject, &classDevice);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: no PointerClass0 0x%08lx\n", status);
+        return status;
+    }
+
+    /* \Device\PointerClass0 names the class driver's own device object, so
+     * the connect request goes straight to mouclass. Filters attach above it
+     * and are not in the way.
+     */
+    target = classDevice;
+
+    KeInitializeEvent(&event, NotificationEvent, FALSE);
+    RtlZeroMemory(&connect, sizeof(connect));
+
+    irp = IoBuildDeviceIoControlRequest(IOCTL_INTERNAL_MOUSE_CONNECT, target,
+                                        &connect, sizeof(connect),
+                                        &connect, sizeof(connect),
+                                        FALSE, &event, &iosb);
+    if (irp == NULL)
+    {
+        DbgPrint("ELAN1200: mouse connect IRP failed to build\n");
+        if (target != classDevice)
+        {
+            ObDereferenceObject(target);
+        }
+        ObDereferenceObject(fileObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    status = IoCallDriver(target, irp);
+    if (status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
+        status = iosb.Status;
+    }
+
+    ObDereferenceObject(fileObject);
+
+    if (!NT_SUCCESS(status) || connect.ClassService == NULL)
+    {
+        DbgPrint("ELAN1200: mouse connect -> 0x%08lx, service %p\n",
+                 status, connect.ClassService);
+        return NT_SUCCESS(status) ? STATUS_INVALID_DEVICE_STATE : status;
+    }
+
+    Device->ClassDeviceObject = connect.ClassDeviceObject;
+    Device->ClassService = connect.ClassService;
+    Device->MouseConnected = TRUE;
+
+    DbgPrint("ELAN1200: mouse class connected: device %p, service %p\n",
+             connect.ClassDeviceObject, connect.ClassService);
+    return STATUS_SUCCESS;
+}
+
+VOID
+ElanInjectMouse(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY,
+    USHORT Buttons
+    )
+{
+    MOUSE_INPUT_DATA data;
+    PDEVICE_OBJECT classDevice = Device->ClassDeviceObject;
+    ULONG consumed = 0;
+
+    if (!Device->MouseConnected || Device->ClassService == NULL ||
+        classDevice == NULL)
+    {
+        return;
+    }
+
+    RtlZeroMemory(&data, sizeof(data));
+    data.UnitId = 0;
+    data.Flags = MOUSE_MOVE_RELATIVE;
+    data.ButtonFlags = Buttons;
+    data.LastX = DeltaX;
+    data.LastY = DeltaY;
+
+    /* The class service wants DISPATCH_LEVEL, which is where the poll DPC
+     * already runs, so there is nothing to raise.
+     */
+    ((VOID (*)(PDEVICE_OBJECT, PMOUSE_INPUT_DATA, PMOUSE_INPUT_DATA, PULONG))
+     Device->ClassService)(classDevice, &data, &data + 1, &consumed);
+
+    InterlockedIncrement(&Device->Injected);
+}
+
+/* Turns a touch report into pointer movement. Tap and move use the same path:
+ * a short touch that barely moved is a click, and while the finger is down
+ * movements are relative so the pad behaves like a touchpad and not like a
+ * screen.
+ */
+static VOID
+ElanHandleTouch(
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ UCHAR Flags,
+    _In_ LONG X,
+    _In_ LONG Y
+    )
+{
+    BOOLEAN tip = (BOOLEAN)((Flags & 0x02) != 0);
+    ULONG contact = (ULONG)(Flags >> 4);
+    ULONG now;
+    LONG dx;
+    LONG dy;
+
+    if (contact != 0)
+    {
+        return;         /* second finger: left for the scrolling round */
+    }
+
+    now = (ULONG)(KeQueryInterruptTime() / 10000);   /* milliseconds */
+
+    if (tip)
+    {
+        if (!Device->FingerDown)
+        {
+            Device->FingerDown = TRUE;
+            Device->TouchDownMs = now;
+            Device->TouchMoved = 0;
+            Device->TouchX = X;
+            Device->TouchY = Y;
+            return;
+        }
+
+        dx = X - Device->TouchX;
+        dy = Y - Device->TouchY;
+        Device->TouchX = X;
+        Device->TouchY = Y;
+
+        if (dx == 0 && dy == 0)
+        {
+            return;
+        }
+
+        Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+
+        /* One pad unit is about a third of a millimetre, so a straight move
+         * needs scaling down to feel like a pointer, and every report is
+         * clamped because the class queue takes signed bytes.
+         */
+        dx = (dx * 3) / 4;
+        dy = (dy * 3) / 4;
+        if (dx > 60)  dx = 60;
+        if (dx < -60) dx = -60;
+        if (dy > 60)  dy = 60;
+        if (dy < -60) dy = -60;
+
+        ElanInjectMouse(Device, dx, dy, 0);
+        return;
+    }
+
+    if (Device->FingerDown)
+    {
+        Device->FingerDown = FALSE;
+
+        if ((now - Device->TouchDownMs) < 250 && Device->TouchMoved < 40)
+        {
+            ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN);
+            ElanInjectMouse(Device, 0, 0, MOUSE_LEFT_BUTTON_UP);
+            InterlockedIncrement(&Device->Clicks);
+        }
+    }
+}
+
 /* Read one input report. This is also what deasserts the level-triggered
  * interrupt: the pad holds the line until the report has been read.
  */
@@ -714,6 +911,15 @@ ElanReadInputReport(
         InterlockedIncrement(&Device->ReportChanges);
     }
     Device->LastReportId = buffer[2];
+
+    if (buffer[2] == ELAN_REPORT_TOUCH && length >= 15)
+    {
+        LONG x = (LONG)(buffer[4] | (buffer[5] << 8));
+        LONG y = (LONG)(buffer[6] | (buffer[7] << 8));
+
+        ElanHandleTouch(Device, buffer[3], x, y);
+    }
+
     RtlCopyMemory(Device->LastReport, buffer, sizeof(buffer));
 
     InterlockedIncrement(&Device->ReportCount);
@@ -941,6 +1147,9 @@ ElanBringUp(
                  reportDescriptor[3], reportDescriptor[4], reportDescriptor[5]);
     }
 
+    DbgPrint("ELAN1200: --- M4: connect to the mouse class before anything else ---\n");
+    ElanConnectMouseClass(Device);
+
     /* --- v27: refuse to measure a pad that is already wedged ---
      * v26 measured nothing, and the log says why in its very first line:
      * stage 0, before any write of this run, returned 05 00 05 03 00 - the
@@ -997,7 +1206,7 @@ ElanBringUp(
             return STATUS_SUCCESS;
         }
 
-        DbgPrint("ELAN1200: --- v27 stage 1: configure, then tap the pad for 8 s ---\n");
+        DbgPrint("ELAN1200: --- v29 stage 1: configure, then hand it to the loop ---\n");
         switches[0] = 0x03;
         switches[1] = 0x00;
         status = ElanSetReport(Device, HIDI2C_TYPE_FEATURE, 0x05, switches, 2, 0);
@@ -1016,7 +1225,7 @@ ElanBringUp(
         DbgPrint("ELAN1200: SET_REPORT(0x03 = 03 00) -> 0x%08lx\n", status);
         DbgPrint("ELAN1200: TOCA EL PANEL: apoyar, mover, levantar, repetir\n");
         ElanDelayMs(100);
-        ElanProbeBurst(Device, 400, 20, "stage 1 touchpad, tapping");
+        ElanProbeBurst(Device, 100, 20, "stage 1 touchpad, tapping");
 
         if (Device->TouchReports == 0)
         {
@@ -1052,6 +1261,14 @@ ElanBringUp(
             ElanProbeBurst(Device, 150, 20, "stage 4 after sleep");
         }
 
+        if (Device->TouchReports != 0)
+        {
+            DbgPrint("ELAN1200: --- v29: touchpad live, the poll loop takes over ---\n");
+            DbgPrint("ELAN1200: --- verdict: %ld touch reports, %ld injected, %ld clicks ---\n",
+                     Device->TouchReports, Device->Injected, Device->Clicks);
+            return STATUS_SUCCESS;
+        }
+
         DbgPrint("ELAN1200: --- v27 stage 5: back to mouse, leave it usable ---\n");
         mode[0] = 0x00;
         mode[1] = 0x00;
@@ -1065,8 +1282,8 @@ ElanBringUp(
         ElanDelayMs(80);
         ElanProbeBurst(Device, 40, 20, "stage 5 back to mouse");
 
-        DbgPrint("ELAN1200: --- verdict: %ld touch reports ---\n",
-                 Device->TouchReports);
+        DbgPrint("ELAN1200: --- verdict: %ld touch reports, %ld injected, %ld clicks ---\n",
+                 Device->TouchReports, Device->Injected, Device->Clicks);
         return STATUS_SUCCESS;
     }
 
