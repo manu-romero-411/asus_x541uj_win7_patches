@@ -1923,7 +1923,7 @@ ElanConnectMouseClass(
  * seven thousand of them and not one useful line.
  */
 #define ELAN_READ_FAIL_STOP 3
-#define ELAN_VERSION        "v57"   /* this string has to show up in the log */
+#define ELAN_VERSION        "v58"   /* this string has to show up in the log */
 
 /* --- output queue ---------------------------------------------------------
  * v37 sent a click as down and up in the same call, and a scroll as several
@@ -2530,12 +2530,21 @@ ElanRecover(
     KeFlushQueuedDpcs();
     KeCancelTimer(&Device->PollTimer);
 
-    status = ElanPciKick(Device->PciDevFn);
-    if (!NT_SUCCESS(status))
+    Device->WakeWaitMs = (Device->RecoverTries == 1) ? 3000 : 300;
+
+    if (Device->RecoverTries == 1 || (Device->RecoverTries % 4) == 0)
     {
-        DbgPrint("ELAN1200: recovery: the PCI block does not answer 0x%08lx\n",
-                 status);
-        goto restart_polling;
+        status = ElanPciKick(Device->PciDevFn);
+        if (!NT_SUCCESS(status))
+        {
+            DbgPrint("ELAN1200: recovery: the PCI block does not answer 0x%08lx\n",
+                     status);
+            goto restart_polling;
+        }
+    }
+    else
+    {
+        DbgPrint("ELAN1200: recovery: no PCI cycle this time, just a look\n");
     }
 
     ElanUnmapController(Device);
@@ -2577,7 +2586,14 @@ ElanRecover(
         goto restart_polling;
     }
 
-    ElanEnterTouchpadMode(Device, 1);
+    status = ElanEnterTouchpadMode(Device, 1);
+    if (!NT_SUCCESS(status))
+    {
+        DbgPrint("ELAN1200: recovery: the pad does not take the mode 0x%08lx,"
+                 " cleaning the bus and trying again\n", status);
+        ElanBusRecovery(Device);
+        goto restart_polling;
+    }
 
     Device->FailStreak = 0;
     Device->ReadErrors = 0;
@@ -2619,17 +2635,34 @@ restart_polling:
  */
 static NTSTATUS
 ElanHardwareBringUp(
-    _Inout_ PELAN1200_DEVICE Device
+    _Inout_ PELAN1200_DEVICE Device,
+    _In_ BOOLEAN FullKick
     )
 {
     NTSTATUS status;
 
-    status = ElanPciKick(Device->PciDevFn);
-    if (!NT_SUCCESS(status))
+    /* v58: the PCI power cycle is the expensive part and the only thing here
+     * that can freeze the machine for seconds when the platform has the block
+     * switched off (log 38, 5.7 s between two lines of it). So it is done on
+     * the first knock and then once every thirty; the rest of the time the
+     * attempt is a config read, a mapping and a read of the controller id,
+     * which costs nothing and cannot stall.
+     */
+    if (FullKick)
     {
-        DbgPrint("ELAN1200: bring-up: the PCI block does not answer 0x%08lx\n",
-                 status);
-        return status;
+        Device->WakeWaitMs = 3000;      /* the block may take seconds to wake */
+
+        status = ElanPciKick(Device->PciDevFn);
+        if (!NT_SUCCESS(status))
+        {
+            DbgPrint("ELAN1200: bring-up: the PCI block does not answer 0x%08lx\n",
+                     status);
+            return status;
+        }
+    }
+    else
+    {
+        Device->WakeWaitMs = 200;       /* just a look, no waiting around */
     }
 
     ElanUnmapController(Device);
@@ -2841,32 +2874,82 @@ ElanTryBringUp(
     )
 {
     NTSTATUS status;
+    BOOLEAN kick;
 
-    if (Device->BringUpTries >= 60)
+    if (Device->BringUpTries >= 900)
     {
-        if (Device->BringUpTries == 60)
+        if (Device->BringUpVerdict == 0)
         {
-            Device->BringUpTries++;
-            DbgPrint("ELAN1200: give up on the hardware after sixty tries:"
-                     " the block does not come back without a power cycle\n");
+            Device->BringUpVerdict = 1;
+            DbgPrint("ELAN1200: ============================================\n");
+            DbgPrint("ELAN1200: media hora llamando y el bloque no contesta.\n");
+            DbgPrint("ELAN1200: Sigue sin alimentacion: Windows no tiene driver\n");
+            DbgPrint("ELAN1200: para 8086:9d61 y nadie lo enciende al reanudar.\n");
+            DbgPrint("ELAN1200: Prueba a deshabilitar y habilitar el dispositivo\n");
+            DbgPrint("ELAN1200: 8086:9D61 en el Administrador de dispositivos.\n");
+            DbgPrint("ELAN1200: ============================================\n");
         }
         return;
     }
 
     Device->BringUpTries++;
 
-    DbgPrint("ELAN1200: --- hardware attempt %lu ---\n", Device->BringUpTries);
+    /* v58: the PCI cycle on the first knock and then once every thirty. The
+     * other twenty-nine are a look at the controller id, which is free. And
+     * the whole thing now runs for half an hour instead of two minutes,
+     * because in the log 38 the block came back on its own after 55 seconds
+     * and this driver had already stopped knocking.
+     */
+    kick = (BOOLEAN)(Device->BringUpTries == 1 ||
+                     (Device->BringUpTries % 30) == 0);
 
-    status = ElanHardwareBringUp(Device);
+    if (kick || (Device->BringUpTries % 30) == 1)
+    {
+        DbgPrint("ELAN1200: --- hardware attempt %lu%s ---\n",
+                 Device->BringUpTries,
+                 kick ? ", full PCI cycle" : ", knocking only");
+    }
+
+    if ((Device->BringUpTries % 30) == 15 && Device->ResumeRestart != 0 &&
+        Device->RestartTries < 3)
+    {
+        Device->RestartTries++;
+        ElanRestartControllerDevice(Device);
+    }
+
+    status = ElanHardwareBringUp(Device, kick);
     if (!NT_SUCCESS(status))
     {
         return;
     }
 
-    status = ElanPadToTouchpad(Device);
+    status = ElanEnterTouchpadMode(Device, 1);
+
+    if (!NT_SUCCESS(status))
+    {
+        /* v58: the write that timed out in the log 38 left the controller
+         * with a full FIFO. Clean the bus and give it one more go before
+         * calling the pad absent.
+         */
+        DbgPrint("ELAN1200: touchpad mode -> 0x%08lx, cleaning the bus and"
+                 " trying once more\n", status);
+        ElanBusRecovery(Device);
+        status = ElanEnterTouchpadMode(Device, 1);
+    }
+
     DbgPrint("ELAN1200: touchpad mode -> 0x%08lx\n", status);
 
-    ElanEnterTouchpadMode(Device, 1);
+    if (!NT_SUCCESS(status))
+    {
+        /* v58: this is the lie that v54 told. "Hardware is up, mode write
+         * refused" and then a poll loop that had nothing to read: the pad
+         * never took the mode, so the hardware is NOT up. Clean the bus and
+         * keep knocking.
+         */
+        DbgPrint("ELAN1200: the block answers but the pad does not take the"
+                 " mode: not up yet\n");
+        return;
+    }
 
     Device->NeedsBringUp = FALSE;
     Device->BringUpTries = 0;
@@ -2876,8 +2959,7 @@ ElanTryBringUp(
     Device->Started = TRUE;
     ElanStartPolling(Device);
 
-    DbgPrint("ELAN1200: hardware is up: %s\n",
-             NT_SUCCESS(status) ? "touchpad mode set" : "mode write refused");
+    DbgPrint("ELAN1200: hardware is up: touchpad mode set\n");
 }
 
 static NTSTATUS

@@ -54,6 +54,77 @@ DwWaitStatus(
     return STATUS_IO_TIMEOUT;
 }
 
+/* v58: take the controller out of whatever it is in.
+ *
+ * The log 38 has the shape of this bug: reads work, then the very next write
+ * times out at byte zero because the transmit FIFO never drains, and from
+ * there the whole block answers with zeros. The DesignWare controller cannot
+ * be disabled while it thinks a transfer is going on - IC_ENABLE 0 is simply
+ * ignored - so the only thing that ends it is the abort bit, which flushes
+ * both FIFOs and sends the STOP that frees the bus. This part is version
+ * 1.21, well above the 1.11 that introduced it.
+ */
+static VOID
+DwAbortTransfer(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    ULONG guard;
+
+    DwWrite(Device, DW_IC_ENABLE, DW_IC_ENABLE_ABORT);
+
+    for (guard = 0; guard < 200; guard++)       /* up to 10 ms */
+    {
+        if ((DwRead(Device, DW_IC_STATUS) & DW_IC_STATUS_MST_ACTIVITY) == 0)
+        {
+            break;
+        }
+        KeStallExecutionProcessor(50);
+    }
+
+    DwRead(Device, DW_IC_CLR_TX_ABRT);
+    DwRead(Device, DW_IC_CLR_INTR);
+    DwWrite(Device, DW_IC_ENABLE, 0);
+    DwRead(Device, DW_IC_CLR_INTR);
+    DwWrite(Device, DW_IC_ENABLE, 1);
+}
+
+/* Nine clocks with nobody at the other end, which is what frees a slave that
+ * was left holding SDA low in the middle of a byte. Done with the controller
+ * itself: a write to an address that nobody claims still clocks out every bit
+ * of the byte and the acknowledge, and it ends with a STOP.
+ */
+VOID
+ElanBusRecovery(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    USHORT saved = Device->SlaveAddress;
+    UCHAR byte = 0;
+    ULONG round;
+
+    if (!Device->ControllerMapped)
+    {
+        return;
+    }
+
+    DwAbortTransfer(Device);
+
+    Device->SlaveAddress = 0x7F;        /* reserved: nothing answers there */
+
+    for (round = 0; round < 3; round++)
+    {
+        (VOID)ElanI2cTransfer(Device, &byte, 1, NULL, 0);
+        DwAbortTransfer(Device);
+    }
+
+    Device->SlaveAddress = saved;
+    DwRead(Device, DW_IC_CLR_TX_ABRT);
+    DwRead(Device, DW_IC_CLR_INTR);
+
+    DbgPrint("ELAN1200: bus recovery done\n");
+}
+
 
 /* ------------------------------------------------------- PCI config space
  *
@@ -210,6 +281,9 @@ ElanPciKick(
     ULONG probe;
     ULONG size0;
     ULONG size1;
+    ULONG started;
+
+    started = KeQueryInterruptTime();
 
     cmd  = ElanPciCfgReadDword(DevFn, 0x04);
     bar0 = ElanPciCfgReadDword(DevFn, 0x10);
@@ -284,6 +358,19 @@ ElanPciKick(
 
     DbgPrint("ELAN1200: recovery: command 0x%04lx -> 0x%04lx\n",
              cmd & 0xFFFF, ElanPciCfgReadDword(DevFn, 0x04) & 0xFFFF);
+
+    /* v58: config space of a device the platform has switched off can take
+     * hundreds of milliseconds a go, and that is where the five second freeze
+     * in the log 38 came from. It is timed and printed so it can be seen.
+     */
+    {
+        ULONG took = (ULONG)((KeQueryInterruptTime() - started) / 10000);
+
+        if (took > 100)
+        {
+            DbgPrint("ELAN1200: recovery: the PCI cycle took %lu ms\n", took);
+        }
+    }
 
     return ((size0 & 0xFFFFFFF0UL) == 0xFFFFFFF0UL) ?
            STATUS_DEVICE_HARDWARE_ERROR : STATUS_SUCCESS;
@@ -472,6 +559,40 @@ ElanControllerInit(
     ULONG compParam;
 
     compType = DwRead(Device, DW_IC_COMP_TYPE);
+
+    /* v58: after a sleep the block can take SECONDS to come back.
+     *
+     * The log 38 has the proof: at 55.94 the PCI cycle went in and the next
+     * line did not come out until 61.64, and by then the block answered -
+     * resets 0x00000007, type 0x44570140, descriptor read fine. It had just
+     * been switched on very slowly. Waiting twenty milliseconds and calling
+     * that dead is what kept this driver from recovering on its own.
+     */
+    if (compType != DW_IC_COMP_TYPE_VALUE && compType != 0xFFFFFFFFUL)
+    {
+        ULONG waited = 0;
+        ULONG limit = Device->WakeWaitMs;
+
+        if (limit == 0)
+        {
+            limit = 3000;
+        }
+
+        while (waited < limit)
+        {
+            KeStallExecutionProcessor(20000);       /* 20 ms */
+            waited += 20;
+            compType = DwRead(Device, DW_IC_COMP_TYPE);
+
+            if (compType == DW_IC_COMP_TYPE_VALUE)
+            {
+                DbgPrint("ELAN1200: the controller came back after %lu ms\n",
+                         waited);
+                break;
+            }
+        }
+    }
+
     if (compType != DW_IC_COMP_TYPE_VALUE)
     {
         DbgPrint("ELAN1200: IC_COMP_TYPE = 0x%08lx, expected 0x%08lx\n",
@@ -502,8 +623,8 @@ ElanControllerInit(
         }
     }
 
+    DwAbortTransfer(Device);    /* v58: whatever the block was in, out of it */
     DwWrite(Device, DW_IC_ENABLE, 0);
-    (VOID)DwWaitStatus(Device, DW_IC_STATUS_MST_ACTIVITY, FALSE);
     DwRead(Device, DW_IC_CLR_INTR);
 
     /* Standard mode, about 107 kHz on a 120 MHz LPSS clock.
@@ -589,8 +710,12 @@ ElanI2cTransfer(
         {
             if (!Device->Quiet)
             {
-                DbgPrint("ELAN1200: TX FIFO timeout at byte %lu\n", i);
+                DbgPrint("ELAN1200: TX FIFO timeout at byte %lu of %lu,"
+                         " TXFLR %lu RXFLR %lu, the controller is stuck\n",
+                         i, TxLen, DwRead(Device, DW_IC_TXFLR),
+                         DwRead(Device, DW_IC_RXFLR));
             }
+            DwAbortTransfer(Device);        /* v58: or it stays stuck */
             return status;
         }
 
@@ -610,6 +735,7 @@ ElanI2cTransfer(
         status = DwWaitStatus(Device, DW_IC_STATUS_TFNF, TRUE);
         if (!NT_SUCCESS(status))
         {
+            DwAbortTransfer(Device);
             return status;
         }
 
@@ -622,6 +748,7 @@ ElanI2cTransfer(
             {
                 DbgPrint("ELAN1200: RX timeout at byte %lu of %lu\n", i, RxLen);
             }
+            DwAbortTransfer(Device);
             return status;
         }
 
@@ -631,6 +758,12 @@ ElanI2cTransfer(
     status = DwWaitStatus(Device, DW_IC_STATUS_MST_ACTIVITY, FALSE);
     if (!NT_SUCCESS(status))
     {
+        if (!Device->Quiet)
+        {
+            DbgPrint("ELAN1200: the controller never went idle, STATUS 0x%08lx\n",
+                     DwRead(Device, DW_IC_STATUS));
+        }
+        DwAbortTransfer(Device);
         return status;
     }
 
@@ -666,10 +799,7 @@ ElanControllerReset(
     _Inout_ PELAN1200_DEVICE Device
     )
 {
-    DwWrite(Device, DW_IC_ENABLE, 0);
-    (VOID)DwWaitStatus(Device, DW_IC_STATUS_MST_ACTIVITY, FALSE);
-    DwRead(Device, DW_IC_CLR_INTR);
-    DwRead(Device, DW_IC_CLR_TX_ABRT);
+    DwAbortTransfer(Device);        /* v58: IC_ENABLE 0 is ignored when busy */
     KeStallExecutionProcessor(500);
     DwWrite(Device, DW_IC_ENABLE, 1);
     KeStallExecutionProcessor(500);

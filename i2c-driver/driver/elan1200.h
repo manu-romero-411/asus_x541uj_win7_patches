@@ -174,6 +174,13 @@
 
 #define DW_IC_COMP_TYPE_VALUE   0x44570140
 
+/* v58: IC_ENABLE bit 1 asks a DesignWare controller to abandon the transfer
+ * it is in, flush both FIFOs and go idle. Without it a controller that is
+ * left mid-transfer keeps its transmit FIFO full for ever: TFNF never comes
+ * back, every write times out at byte zero and the block looks dead.
+ */
+#define DW_IC_ENABLE_ABORT      0x00000002
+
 /* IC_CON bits */
 #define DW_IC_CON_MASTER            0x00000001
 #define DW_IC_CON_SPEED_STANDARD    0x00000002
@@ -354,6 +361,9 @@ typedef struct _ELAN1200_DEVICE
     ULONG               Diagnose;             /* run the old probing stages */
     ULONG               ReportDescLength;      /* from the HID descriptor */
     BOOLEAN             PollHold;              /* reading stopped: block dead */
+    ULONG               WakeWaitMs;            /* how long the block may take */
+    ULONG               LastKickMs;            /* how long the last PCI cycle took */
+    ULONG               BringUpVerdict;
     ULONG               ResumeRestart;         /* ask PnP to restart 00:15.1 */
     ULONG               RestartTries;
     ULONG               VerdictShown;
@@ -381,6 +391,11 @@ typedef struct _ELAN1200_DEVICE
 } ELAN1200_DEVICE, *PELAN1200_DEVICE;
 
 /* --- dwi2c.c --- */
+VOID
+ElanBusRecovery(
+    _Inout_ PELAN1200_DEVICE Device
+    );
+
 NTSTATUS
 ElanSetReport(
     _Inout_ PELAN1200_DEVICE Device,
