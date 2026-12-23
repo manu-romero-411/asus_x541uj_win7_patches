@@ -3,7 +3,7 @@
 Up to v66 the pad was dead after a sleep until the next full shutdown. This is what was
 going on, and it took two people to see it: the logs of the driver said *the block has no
 power*, and the reverse engineering of the ASUS filter
-([research/RE_INFORME_SUSPENSION.md](research/RE_INFORME_SUSPENSION.md)) said *nobody
+([research/asus-ptp-filter.md](research/asus-ptp-filter.md#power)) said *nobody
 asks for it*.
 
 ## The chain
@@ -45,9 +45,9 @@ The driver only has to follow:
 Taking the LPSS wrapper out of reset (`0x204 = 7`) matters as much as the D0: after a
 D3 → D0 trip the DesignWare registers read zero until somebody does it.
 
-## Two corrections to the report
+## What the callback of the original really is
 
-Both checked in the disassembly of `AsusPTPFilter_x64.sys`:
+The first report took it for its suspend code. Two corrections, both checked in the disassembly of `AsusPTPFilter_x64.sys`:
 
 * **`\Callback\PowerState` is the lid, not S3.** The callback at `0x14000f768` compares
   its first argument with 4. That argument is a `PO_CB_*` constant, not a
@@ -69,7 +69,7 @@ ELAN1200: the pad is asleep, letting the block go
 ELAN1200: back in D0
 ELAN1200: controller up after 0 ms
 ...
-ELAN1200: v67: touchpad running after 1 attempt(s)
+ELAN1200: v69: touchpad running after 1 attempt(s)
 ```
 
 No `back in D0`: Windows did not ask for it, look at the stack in Device Manager. `the

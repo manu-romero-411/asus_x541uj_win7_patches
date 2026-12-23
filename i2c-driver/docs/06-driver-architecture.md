@@ -19,7 +19,7 @@ pci.sys             BAR, config space
 
 Windows 7 has no I²C bus driver for this chip, so nobody enumerates the ACPI node of
 the pad. It would be hidden anyway: `OSYS` is below `0x07DC` on Windows 7 and several
-methods of the touchpad nodes check it ([research/INFORME_BIOS.md](research/INFORME_BIOS.md)).
+methods of the touchpad nodes check it ([research/acpi-and-bios.md](research/acpi-and-bios.md)).
 The PCI function is there, it has resources, and nothing else claims it.
 
 ## Why class Mouse
