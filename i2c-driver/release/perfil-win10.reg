@@ -1,0 +1,27 @@
+REGEDIT4
+
+; Los tiempos y distancias del filtro original (AsusPTPFilter 11.0.0.14) y del
+; Windows 10, sacados por ingenieria inversa (docs/08-original-driver-values.md).
+; Es una alternativa a los valores de fabrica, que estan medidos en este panel y
+; con estas manos. Para volver: CONFIGURAR.bat, "fabrica".
+
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\elan1200\Parameters]
+
+; el original no toca la velocidad: 100 = un pixel por unidad
+"Sensitivity"=dword:00000064
+; y desplaza al reves que el modo natural
+"NaturalScroll"=dword:00000000
+"Smooth"=dword:00000019
+
+; palma: 250 ms en vez de 1200. Vuelve antes, y se cuelan mas palmas
+"PalmHoldMs"=dword:000000fa
+
+; toques: 500 ms, doble toque 500 ms y 5 mm, retencion 96 ms
+"TapMaxMs"=dword:000001f4
+"DoubleTapMs"=dword:000001f4
+"DoubleTapArea"=dword:0000009b
+"TapHoldMs"=dword:00000060
+
+; arrastre desde 1,5 mm. Con 1,5 mm un clic blando puede acabar en arrastre
+"DragStartMove"=dword:00000032
+"DragWindowMs"=dword:000001c2

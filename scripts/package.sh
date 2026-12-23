@@ -1,68 +1,53 @@
 #!/usr/bin/env bash
-# package.sh -- compila el driver y deja lista la carpeta que publica la accion.
+# package.sh -- builds, tests, signs and zips the driver. The same thing the
+# release workflow does, so what it publishes can be reproduced here.
 #
-#   ./scripts/package.sh                    (usa WDK_INC/WDK_LIB del entorno)
-#   WDK_INC=... WDK_LIB=... ./scripts/package.sh
-#
-# Hace dos compilaciones del mismo codigo: la de distribucion, sin log, y la de
-# diagnostico, con log. Despues las copia a i2c-driver/release/, genera
-# SHA256SUMS.txt y te dice que falta por hacer (commit y push).
+#   pip install -r i2c-driver/requirements.txt
+#   ./scripts/package.sh [name]          -> build/<name>.zip
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 driver="$repo/i2c-driver/driver"
-release="$repo/i2c-driver/release"
-build="${BUILD_DIR:-$repo/build}"
+build="$repo/build"
+name="${1:-elan1200}"
+package="$build/$name"
 
-: "${WDK_INC:?set WDK_INC to the extracted WDK 7.1 inc directory}"
-: "${WDK_LIB:?set WDK_LIB to the extracted WDK 7.1 lib directory}"
+rm -rf "$build"
+mkdir -p "$package/diag"
 
-sign_args=()
-if [[ -n "${SIGN_KEY:-}" && -n "${SIGN_CERT:-}" ]]; then
-    sign_args=(--sign "$SIGN_KEY" "$SIGN_CERT")
-fi
+"$driver/build.sh" "$build/diag"
+EXTRA_CFLAGS=-DELAN_QUIET "$driver/build.sh" "$build/quiet"
 
-mkdir -p "$build"
+ELAN_SYS="$build/diag/elan1200.sys" python3 -m unittest discover -s "$repo/i2c-driver/tests"
 
-echo "== distribucion (sin log) =="
-EXTRA_CFLAGS="-DELAN_QUIET" "$driver/build-linux.sh" "$build/quiet" "${sign_args[@]}"
+# A key per build, thrown away at the end: whoever installs the certificate as
+# trusted trusts these two files, and nobody can sign a third one with it. SHA-1
+# all the way: a Windows 7 without KB3033929 does not understand anything newer.
+key="$(mktemp)"
+trap 'rm -f "$key"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -sha1 -days 3650 \
+    -subj "/CN=ELAN1200 Test Signing/O=asus_x541uj_win7_patches" \
+    -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+    -addext "extendedKeyUsage=codeSigning" \
+    -keyout "$key" -out "$build/elan1200.pem" 2>/dev/null
+openssl x509 -in "$build/elan1200.pem" -outform DER -out "$package/elan1200.cer"
 
-echo "== diagnostico (con log) =="
-"$driver/build-linux.sh" "$build/diag" "${sign_args[@]}"
+for kind in quiet diag; do
+    python3 "$repo/tools/authenticode_sign.py" "$build/$kind/elan1200.sys" "$key" "$build/elan1200.pem"
+    python3 "$repo/tools/pe_checksum.py" --check "$build/$kind/elan1200.sys"
+    if command -v osslsigncode >/dev/null; then
+        osslsigncode verify -CAfile "$build/elan1200.pem" "$build/$kind/elan1200.sys" >/dev/null
+    fi
+done
 
-install -m 0755 "$build/quiet/elan1200.sys"     "$release/elan1200.sys"
-install -m 0755 "$build/diag/elan1200.sys"      "$release/elan1200-diag.sys"
+cp -r "$repo/i2c-driver/release/." "$package/"
+cp "$build/quiet/elan1200.sys" "$package/"
+cp "$build/diag/elan1200.sys" "$package/diag/"
+for folder in "$package" "$package/diag"; do
+    sed 's/$/\r/' "$driver/elan1200.inf" >"$folder/elan1200.inf"
+done
 
-# los .bat llevan dentro el hash del binario que instalan: hay que refrescarlo
-echo "== actualizando los hashes de los .bat =="
-python3 - "$release" <<'PY'
-import hashlib, re, sys, os
-rel = sys.argv[1]
-h = {n: hashlib.sha256(open(os.path.join(rel, n), 'rb').read()).hexdigest().upper()
-     for n in ("elan1200.sys", "elan1200-diag.sys")}
-for name, key in (("INSTALAR.bat", "elan1200.sys"),
-                  ("1-instalar-y-arrancar.bat", "elan1200-diag.sys")):
-    path = os.path.join(rel, name)
-    if not os.path.exists(path):
-        continue
-    data = open(path, 'rb').read().decode('ascii')
-    data = re.sub(r'set EXPECTED=[0-9A-F]+', 'set EXPECTED=' + h[key], data)
-    open(path, 'wb').write(data.encode('ascii'))
-    print(f"  {name}: {h[key]}")
-PY
-
-echo "== SHA256SUMS.txt =="
-(
-    cd "$release"
-    : > SHA256SUMS.txt
-    for f in $(find . -type f ! -name SHA256SUMS.txt | sed 's#^\./##' | sort); do
-        if [ "$f" = "SHA256SUMS.txt" ]; then continue; fi
-        sha256sum "$f" >> SHA256SUMS.txt
-    done
-    cat SHA256SUMS.txt
-)
-
-echo
-echo "Listo. Ahora:"
-echo "    git add -A && git commit -m 'i2c-driver: ...' && git push"
-echo "y la accion publica la release con fecha y hora, borrando la anterior."
+(cd "$package" && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z |
+    xargs -0 sha256sum >"$build/SHA256SUMS.txt" && mv "$build/SHA256SUMS.txt" .)
+(cd "$build" && python3 -m zipfile -c "$name.zip" "$name")
+echo "$build/$name.zip"

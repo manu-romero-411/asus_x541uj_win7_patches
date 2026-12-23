@@ -1,76 +1,50 @@
-# Publica una release nueva cada vez que se toca el driver.
-#
-# Lo que hace, en orden:
-#   1. comprueba que los binarios de i2c-driver/release coinciden con su
-#      SHA256SUMS.txt (un .sys cambiado a mano no se publica)
-#   2. empaqueta la carpeta en un zip con fecha y hora: elan1200-YYYYMMDD-HHMMSS
-#   3. borra la release anterior y su tag
-#   4. publica la nueva
-#
-# No compila: las cabeceras del WDK 7.1 no se pueden redistribuir, asi que el
-# binario sale de la maquina de desarrollo con scripts/package.sh. Aqui solo se
-# verifica y se publica.
-
+# Compiles, tests and signs the touchpad driver. Every push and pull request gets
+# that; a push to main also publishes the result as the release.
 name: release
 
 on:
   push:
-    branches: [ main ]
     paths:
       - 'i2c-driver/**'
+      - 'scripts/**'
+      - 'tools/**'
       - '.github/workflows/release.yml'
+  pull_request:
+    paths:
+      - 'i2c-driver/**'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  publish:
+  driver:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
 
-      - name: Comprobar los binarios contra SHA256SUMS.txt
-        working-directory: i2c-driver/release
+      - name: Compile, test and package
         run: |
-          if [ ! -f SHA256SUMS.txt ]; then
-            echo "falta i2c-driver/release/SHA256SUMS.txt" >&2
-            exit 1
-          fi
-          sha256sum -c SHA256SUMS.txt
+          sudo apt-get install -y osslsigncode
+          pip install -r i2c-driver/requirements.txt
+          echo "NAME=elan1200-$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_ENV"
+          . "$GITHUB_ENV"
+          ./scripts/package.sh "$NAME"
 
-      - name: Nombre con fecha y hora
-        run: echo "STAMP=$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: build/${{ env.NAME }}
 
-      - name: Empaquetar
-        run: |
-          cd i2c-driver/release
-          zip -r -q "$GITHUB_WORKSPACE/elan1200-$STAMP.zip" .
-          cd "$GITHUB_WORKSPACE"
-          ls -l "elan1200-$STAMP.zip"
-          sha256sum "elan1200-$STAMP.zip"
-
-      - name: Borrar la release anterior
+      - name: Publish, one release alive at a time
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # una sola release viva: se van todas antes de publicar la nueva
-          gh release list --limit 100 --json tagName --jq '.[].tagName' \
-            | while read -r tag; do
-                [ -n "$tag" ] || continue
-                echo "borrando $tag"
-                gh release delete "$tag" --yes --cleanup-tag || true
-              done
-
-      - name: Publicar
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "v$STAMP" "elan1200-$STAMP.zip#elan1200-$STAMP.zip" \
-            --title "ELAN1200 $STAMP" \
-            --notes "Compilado el $(date -u '+%Y-%m-%d %H:%M UTC') desde $GITHUB_SHA.
-
-          Driver de touchpad ELAN1200 para Windows 7 x64 (ASUS X541UJ, panel ELAN
-          detras de un I2C Intel LPSS). Instalacion: descomprimir y ejecutar
-          INSTALAR.bat como administrador. Codigo fuente y licencia (GPL-3.0-or-later):
-          https://github.com/${{ github.repository }}"
+          old="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
+          gh release create "$NAME" "build/$NAME.zip" --title "$NAME" \
+            --notes "ELAN1200 touchpad driver for Windows 7 x64 (ASUS X541UJ), built from $GITHUB_SHA. Unzip and run INSTALAR.bat as administrator."
+          for tag in $old; do gh release delete "$tag" --yes --cleanup-tag; done

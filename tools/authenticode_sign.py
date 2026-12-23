@@ -51,7 +51,8 @@ def seq(*items):
 
 
 def setof(*items):
-    return tlv(0x31, b"".join(items))
+    """DER wants the members sorted, and verifiers re-encode before checking."""
+    return tlv(0x31, b"".join(sorted(items)))
 
 
 def der_content(encoded):
@@ -117,10 +118,9 @@ class PE:
 
 # ---------------------------------------------------------------- Authenticode
 def spc_pe_image_data():
-    spc_string = tlv(0x81, b"<<<Obsolete>>>")          # [1] IMPLICIT IA5String
-    spc_link = tlv(0xA2, spc_string)                    # [2] EXPLICIT SpcLink file
-    pe_image = seq(bit_string(b""), spc_link)           # flags (empty), file
-    return seq(oid(OID_SPC_PE_IMAGE_DATA), tlv(0xA0, pe_image))
+    """No flags and an empty file name, byte for byte what signtool writes."""
+    file_name = tlv(0xA0, tlv(0xA2, tlv(0x80, b"")))
+    return seq(oid(OID_SPC_PE_IMAGE_DATA), seq(bit_string(b""), file_name))
 
 
 def spc_indirect_data(digest, digest_oid):
@@ -137,16 +137,18 @@ def spc_sp_opus_info(program="ELAN1200 test driver", url="https://github.com/man
 def build_pkcs7(data_digest, digest_oid, cert, key):
     indirect = spc_indirect_data(data_digest, digest_oid)
     alg = seq(oid(digest_oid), tlv(0x05, b""))
+    # PKCS#7 digests the content without its own tag and length.
+    content = der_content(indirect)
 
     attributes = setof(
         seq(oid(OID_CONTENT_TYPE), setof(oid(OID_SPC_INDIRECT_DATA))),
         seq(oid(OID_MESSAGE_DIGEST), setof(octet_string(hashlib.new(
-            "sha1" if digest_oid == OID_SHA1 else "sha256", indirect).digest()))),
+            "sha1" if digest_oid == OID_SHA1 else "sha256", content).digest()))),
         seq(oid(OID_SPC_SP_OPUS_INFO), setof(spc_sp_opus_info())),
     )
-    # The signature covers the attributes re-tagged as an explicit SET OF (0x31).
-    to_sign = b"\x31" + der_content(attributes)
-    signature = key.sign(to_sign, padding.PKCS1v15(), hashes.SHA1())
+    # The signature covers the attributes as a SET OF, tag and length included,
+    # although they travel re-tagged as [0].
+    signature = key.sign(attributes, padding.PKCS1v15(), hashes.SHA1())
 
     signer_info = seq(
         integer(1),

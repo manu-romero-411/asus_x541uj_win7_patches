@@ -1,82 +1,75 @@
-ELAN1200 v66 - EL FALLO ERA MIO, Y EL LOG 45 LO DEMUESTRA
-==========================================================
+ELAN1200 v67 - touchpad del ASUS X541UJ / F541UJ en Windows 7 x64
+==================================================================
 
-El log 45 dice, palabra por palabra, que el driver FUNCIONA
----------------------------------------------------------------------------
-A los 242,5 s el panel contesta y el descriptor se lee bien. A los 340 s
-llegan informes de verdad, con coordenadas:
+Instalar
+--------
+1. Boton derecho en INSTALAR.bat, "Ejecutar como administrador".
+2. Windows avisa de que no puede comprobar el editor: instalar de todos modos.
+3. Reiniciar si lo pide.
 
-    irq=0 reports=1 changes=1 id=0x04 len=16 data=04 03 d1 09 62 05 a7 aa
-    irq=0 reports=3 changes=3 id=0x04 len=16 data=04 03 d1 09 62 05 3d ab
-    first injection accepted: dx -9 dy -7 buttons 0x0000
+Eso es todo. No hay servicio que arrancar ni tarea programada: el touchpad es un
+raton mas en el Administrador de dispositivos, Windows lo arranca con el equipo,
+lo duerme con el equipo y lo despierta con el equipo.
 
-Treinta y cinco informes de contacto seguidos, y la inyeccion en la clase de
-raton ACEPTADA. Eso no habia pasado nunca. El panel esta en modo touchpad, el
-bloque esta vivo y el cursor se movia.
+Viniendo de la v66 o anterior no hace falta desinstalar nada: INSTALAR.bat retira
+el servicio, la tarea y elanown, y conserva los ajustes.
 
-Y entonces, en el informe 35, el driver se mata a si mismo:
+Los demas ficheros
+------------------
+    CONFIGURAR.bat      velocidad, scroll, zonas, toques, palma. Se aplica solo
+    perfil-win10.reg    los valores del driver original, para comparar
+    ESTADO.bat          que piensa Windows del dispositivo
+    DESINSTALAR.bat     lo quita todo menos el modo de prueba
+    INSTALAR.bat diag   (desde una consola) la version que escribe un log
 
-    the pad is answering as a mouse, not as a touchpad: writing the mode
-    again (1 of 20)
+Si no funciona
+--------------
+ESTADO.bat dice el codigo del dispositivo y que significa.
 
-Le sigue el descriptor leido a trozos, "mode 1: mode 0x00000000" y un registro
-de datos de 1358 bytes con el descriptor dentro. A partir de ahi, nada.
+Si el codigo es 0 y el puntero no se mueve, instala la version diag, abre
+DebugView como administrador con Capture Kernel, y desactiva y activa el
+dispositivo. En un arranque bueno sale esto, en este orden:
 
-El error, en una linea
----------------------------------------------------------------------------
-El informe que manda el panel empieza por DOS bytes de longitud y el
-identificador va en el TERCERO:
+    ELAN1200: mouclass connected
+    ELAN1200: ***** ELAN1200 v67 *****, BAR0 0x...
+    ELAN1200: controller up after 0 ms
+    ELAN1200: SET_POWER(on) -> 0x00000000
+    ELAN1200: pad 04f3:3045 -> 0x00000000
+    ELAN1200: feature 0x03 is 05 00 03 03 00 -> 0x00000000
+    ELAN1200: v67: touchpad running after 1 attempt(s)
 
-    10 00 04 03 d1 09 62 05 ...
+Y al volver de una suspension, lo mismo desde "controller up", con esto delante:
 
-      |  |  +-- id 0x04 = contacto
-      |  +----- alto de la longitud
-      +-------- bajo de la longitud (0x10 = 16 bytes)
+    ELAN1200: the pad is asleep, letting the block go
+    ELAN1200: back in D0
 
-Desde la v55 yo vigilaba el modo asi:
+Si "back in D0" no sale, Windows no ha devuelto la energia al bloque; si sale y
+despues no hay "touchpad running", el que no contesta es el panel. Son dos
+problemas distintos y esa linea los separa.
 
-    if (buffer[0] == ELAN_REPORT_TOUCH)   /* 0x10 == 0x04, nunca */
+Si Windows no arranca
+---------------------
+Pantallazo azul al arrancar: F8, "La ultima configuracion valida conocida". Si no
+basta, el modo seguro tampoco sirve, porque tambien carga los ratones: arranca un
+Linux desde un USB y borra Windows\System32\drivers\elan1200.sys. Windows
+arrancara sin touchpad.
 
-buffer[0] es 0x10, la longitud. La comparacion no era cierta NUNCA, asi que
-cada informe de contacto se archivaba como "otra cosa": la marca de ultimo
-contacto se quedaba en cero, y a los dos segundos el hilo de ajustes concluia
-que el panel hablaba como raton y le reescribia el modo encima de una
-secuencia de contactos que estaba perfecta.
+Firma
+-----
+El certificado es de pruebas y se genera nuevo en cada compilacion; la clave se
+tira. Windows 7 x64 solo lo acepta en modo de prueba (la marca de agua de la
+esquina), y para quitarla haria falta una firma de Microsoft.
 
-Va en buffer[2]. Y ademas el reescribir el modo ahora exige que el ultimo
-informe sea de verdad el 0x01 (raton): un panel que no dice nada no es un
-panel en modo raton, y no se le toca.
+En una ISO
+----------
+Con la imagen montada (dism /mount-wim), desde esta carpeta:
 
-Que cambia la v66
----------------------------------------------------------------------------
-1) buffer[2] en vez de buffer[0] al clasificar los informes (el fallo gordo).
-2) El reescribir el modo solo si el ultimo informe es el 0x01.
-3) Lo demas igual que la v65: arranque a demanda, que es lo que ha funcionado
-   en este log (el driver arranco a los 242 s al aplicar el bat 1, y respondio).
+    dism /image:C:\montaje /add-driver /driver:elan1200.inf /forceunsigned
 
-Lo que sigue sin resolver, y no lo disimulo
----------------------------------------------------------------------------
-- SUSPENSION: en el log 45 no hay ni una linea de reanudacion, asi que de la
-  suspension no dice nada nuevo. Lo que sabemos de antes sigue en pie: al
-  volver, el bloque LPSS no esta alimentado y ningun driver reclama el
-  8086:9d61, con lo que nadie le manda un D0. Sin dueno, la suspension no se
-  arregla. Se puede probar a aplicar el 1 despues de despertar y ver si vuelve.
-- EL DUENO: el INF sigue dando el error de siempre en el Administrador de
-  dispositivos, y el error 28 del 8086:9d61 seguira ahi mientras ese nodo no
-  tenga controlador. Este log demuestra que el panel funciona SIN dueno, asi
-  que no lo necesitas para nada de lo que vas a probar hoy.
+y iso\setupcomplete.cmd y elan1200.cer en sources\$OEM$\$$\Setup\Scripts\.
+El touchpad funciona desde el primer reinicio despues de instalar.
 
-Que hacer, si te apetece una ultima prueba
----------------------------------------------------------------------------
-1. DebugView como administrador, Capture Kernel.
-2. 1-instalar-y-arrancar.bat como administrador.
-3. Mueve el dedo un rato largo: dos o tres minutos, sin parar de vez en cuando.
-   El fallo salia a los dos segundos de empezar a tocar, asi que si aguanta
-   cinco minutos moviendo el dedo, esto esta arreglado de verdad.
-4. Prueba clic, doble clic, arrastre y los dos dedos.
-5. Solo si quieres: suspende, despierta, y aplica el 1 otra vez.
-6. Mandame el log entero, sin recortar.
-
-En el log 45 faltan las lineas 520 y de la 550 a la 579: el visor las tiro.
-No pasa nada, pero si puedes sube el buffer de DebugView (Edit > Filter, o
-captura a fichero desde el principio) para no perder trozos.
+Licencia
+--------
+GPL-3.0-or-later (LICENCIA.txt). El codigo fuente esta en
+https://github.com/manu-romero-411/asus_x541uj_win7_patches
