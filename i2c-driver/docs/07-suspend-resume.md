@@ -69,7 +69,7 @@ ELAN1200: the pad is asleep, letting the block go
 ELAN1200: back in D0
 ELAN1200: controller up after 0 ms
 ...
-ELAN1200: v74: touchpad running after 1 attempt(s)
+ELAN1200: v75: touchpad running after 1 attempt(s)
 ```
 
 No `back in D0`: Windows did not ask for it, look at the stack in Device Manager. `the

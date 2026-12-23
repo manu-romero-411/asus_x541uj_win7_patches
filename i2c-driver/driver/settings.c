@@ -43,7 +43,7 @@ static const ELAN_SETTING g_Settings[] =
     SETTING(L"TapMaxMove",    TapMaxMove,      55,   5,  300),
     SETTING(L"DoubleTapArea", DoubleTapArea,  155,  20, 2000),
     SETTING(L"DragWindowMs",  DragWindowMs,   450, 100, 1500),
-    SETTING(L"DragStartMove", DragStartMove,  110,  10,  600),
+    SETTING(L"DragStartMove", DragStartMove,   62,  10,  600),
     SETTING(L"Inertia",       InertiaOn,        1,   0,    1),
     SETTING(L"PairSpread",    PairSpread,      50,   5,  100),  /* percent */
 };

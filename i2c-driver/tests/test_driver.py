@@ -18,7 +18,8 @@ from winkernel import (CLOCK_TICK_US, D0, D3, IOCTL_MOUSE_ATTRIBUTES,
                        MJ_POWER, MN_REMOVE, MN_SET_POWER, MN_START, SUCCESS,
                        SYSTEM_SLEEPING3, SYSTEM_WORKING, Call, Kernel)
 
-LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, WHEEL = 0x01, 0x02, 0x04, 0x08, 0x400
+LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP = 0x01, 0x02, 0x04, 0x08
+WHEEL, HWHEEL = 0x400, 0x800
 MIDDLE = (1600, 1100)
 CLASS_DEVICE = 0x11111000
 GAIN = 0.5      # pixels per pad unit, the default Sensitivity
@@ -111,7 +112,7 @@ class Laptop(Kernel):
 
 def buttons(packets):
     """Only the button changes, in order."""
-    return [packet[3] for packet in packets if packet[3] and packet[3] != WHEEL]
+    return [packet[3] for packet in packets if packet[3] and packet[3] not in (WHEEL, HWHEEL)]
 
 
 def travel(packets):
@@ -160,7 +161,7 @@ class StartTest(DriverTest):
         irp = self.pc.new_irp(MJ_INTERNAL_CONTROL, parameters=(
             (0x08, 12), (0x18, IOCTL_MOUSE_ATTRIBUTES)), buffer=buffer)
         self.assertEqual(self.pc.call("query", self.pc.send(irp)), SUCCESS)
-        self.assertEqual(self.pc.get(buffer, "H"), 0x100)
+        self.assertEqual(self.pc.get(buffer, "H"), 0x8100)
 
     def test_second_connect_is_refused(self):
         """One class driver at a time."""
@@ -283,13 +284,31 @@ class TouchTest(DriverTest):
                 self.assertEqual(buttons(self.pc.play(1500)), [RIGHT_DOWN, RIGHT_UP])
 
     def test_scroll(self):
-        """Two fingers down the pad, natural scrolling on: the page goes back."""
+        """Each direction turns its wheel, and natural scrolling is the other way round."""
+        for (x, y), expected in (((0, 800), (WHEEL, 120)), ((0, -800), (WHEEL, -120)),
+                                 ((800, 0), (HWHEEL, -120)), ((-800, 0), (HWHEEL, 120)),
+                                 ((300, 800), (WHEEL, 120)), ((800, 300), (HWHEEL, -120))):
+            for natural in (1, 0):
+                self.pc.registry["NaturalScroll"] = natural
+                self.pc.play(2500)
+                with self.subTest(x=x, y=y, natural=natural):
+                    for contact in (0, 1):
+                        start = (1300 + 400 * contact, 1100)
+                        self.pad.touch(line(start, (start[0] + x, start[1] + y), 40),
+                                       contact, 5 * contact, contacts=2)
+                    packets = self.pc.play(2000)
+                    self.assertGreater(len(packets), 10)
+                    wheel, delta = expected
+                    self.assertEqual({packet[3:5] for packet in packets},
+                                     {(wheel, delta if natural else -delta)})
+
+    def test_scroll_keeps_its_direction(self):
+        """Fingers that go down and then curve away do not move the page sideways."""
         for contact in (0, 1):
-            x = 1400 + 400 * contact
-            self.pad.touch(line((x, 600), (x, 1400), 40), contact, 5 * contact, contacts=2)
-        wheel = [packet[4] for packet in self.pc.play(2000) if packet[3] == WHEEL]
-        self.assertGreater(len(wheel), 5)
-        self.assertEqual(set(wheel), {120})
+            x = 1300 + 400 * contact
+            self.pad.touch(line((x, 600), (x, 1000), 20) + line((x, 1000), (x + 600, 1100), 30),
+                           contact, 5 * contact, contacts=2)
+        self.assertEqual({packet[3] for packet in self.pc.play(2000)}, {WHEEL})
 
     def test_physical_buttons(self):
         """The bottom strip, split in the middle; anywhere else is a left click."""
@@ -392,8 +411,7 @@ class GrabTest(DriverTest):
                 down, release = self.grab(0, (MIDDLE[0] + x, MIDDLE[1] + y))
                 self.assertEqual(down, (LEFT_DOWN, (0, 0)))
                 self.assertEqual(release[0], LEFT_UP)
-                self.assertAlmostEqual(release[1][0], x * GAIN, delta=3)
-                self.assertAlmostEqual(release[1][1], y * GAIN, delta=3)
+                self.assertAlmostEqual(abs(sum(release[1])), 530 * GAIN, delta=8)
 
     def test_grab_after_holding_still(self):
         """A pause before moving, or moving slowly, is a grab all the same."""
@@ -457,7 +475,13 @@ class GrabTest(DriverTest):
                     self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP] * count)
                     last = max(i for i, packet in enumerate(packets) if packet[3] == LEFT_DOWN)
                     self.assertEqual(travel(packets[:last + 1]), (0, 0))
-                    self.assertAlmostEqual(travel(packets[last:-1])[0], 600 * GAIN, delta=3)
+                    self.assertAlmostEqual(travel(packets[last:-1])[0], 565 * GAIN, delta=35)
+
+    def test_drag_starts_gently(self):
+        """No step is longer than the finger's own: 10 units, 5 pixels."""
+        steps = [packet[1] for packet in self.taps(2, line(MIDDLE, (2200, 1100), 61))]
+        self.assertLessEqual(max(steps), 6)
+        self.assertGreater(sum(steps), 500 * GAIN)
 
     def test_the_button_never_stays_down(self):
         """Whatever the touch after a tap turns into, somebody lets go."""

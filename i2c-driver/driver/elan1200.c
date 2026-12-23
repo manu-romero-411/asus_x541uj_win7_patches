@@ -523,7 +523,7 @@ ElanInternalControl(
         }
 
         attributes = (PMOUSE_ATTRIBUTES)Irp->AssociatedIrp.SystemBuffer;
-        attributes->MouseIdentifier = WHEELMOUSE_HID_HARDWARE;
+        attributes->MouseIdentifier = WHEELMOUSE_HID_HARDWARE | HORIZONTAL_WHEEL_PRESENT;
         attributes->NumberOfButtons = 3;
         attributes->SampleRate = 1000 / ELAN_POLL_MS;
         attributes->InputDataQueueLength = 1;

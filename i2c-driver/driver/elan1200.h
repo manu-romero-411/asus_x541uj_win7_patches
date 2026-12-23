@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v74"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v75"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -190,7 +190,9 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             TwoFingerWheeled;   /* this gesture scrolled: not a click */
     ULONG               TwoFingerStartMs;
     LONG                TwoFingerMoved;
-    LONG                ScrollAccum;
+    USHORT              ScrollWheel;        /* which of the two, 0 until it is clear */
+    LONG                ScrollX;
+    LONG                ScrollY;
     LONG                LastAverageX;
     LONG                LastAverageY;
 
@@ -232,7 +234,6 @@ typedef struct _ELAN1200_DEVICE
     ULONG               InertiaNotches;
     ULONG               InertiaGap;
     ULONG               InertiaCount;
-    LONG                InertiaSign;
 
     /* hundredths of a pixel, see ElanMovePointer */
     LONG                BacklogX;           /* moved by the finger, not smoothed yet */

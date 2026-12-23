@@ -353,7 +353,6 @@ ElanGiveUpToFirstFinger(
     Device->PrimaryContact = ElanOldestLive(Device, Now);
     Device->TwoFinger = FALSE;
     Device->TwoFingerWheeled = FALSE;
-    Device->ScrollAccum = 0;
     Device->InertiaNotches = 0;
 
     DbgPrint("ELAN1200: %s: from here only finger %ld counts, the others stay"
@@ -468,17 +467,15 @@ ElanServicePointer(
 }
 
 /* The touch after a tap moves or stays: the button that the tap left down is now
- * its own, until it lifts.
+ * its own, until it lifts. The pointer follows the finger from here on. What it
+ * moved before is dropped (v75), because paying it back at once was a jump.
  */
 static VOID
 ElanStartGrab(
-    _Inout_ PELAN1200_DEVICE Device,
-    LONG DeltaX,
-    LONG DeltaY
+    _Inout_ PELAN1200_DEVICE Device
     )
 {
-    DbgPrint("ELAN1200: grab after %lu ms, moved %ld,%ld units\n",
-             ElanNowMs() - Device->TouchDownMs, DeltaX, DeltaY);
+    DbgPrint("ELAN1200: grab after %lu ms\n", ElanNowMs() - Device->TouchDownMs);
 
     Device->DragCandidate = FALSE;
     Device->TapDown = FALSE;
@@ -486,7 +483,63 @@ ElanStartGrab(
     Device->DragFingerSeen = TRUE;
     Device->DragTravel = 0;
     Device->SlopHeld = FALSE;
-    ElanMovePointer(Device, DeltaX, DeltaY);
+}
+
+/* Two fingers turn one of the two wheels, the one of the direction they take
+ * first, and it stays that one until they lift: a hand does not move in a straight
+ * line, and a page that drifts sideways while reading down is worse than having to
+ * lift the fingers to change.
+ */
+static VOID
+ElanScroll(
+    _Inout_ PELAN1200_DEVICE Device,
+    ULONG Now,
+    LONG DeltaX,
+    LONG DeltaY
+    )
+{
+    LONG *moved;
+    LONG sign;
+
+    Device->ScrollX += DeltaX;
+    Device->ScrollY += DeltaY;
+
+    if (Device->ScrollWheel == 0)
+    {
+        LONG x = Device->ScrollX < 0 ? -Device->ScrollX : Device->ScrollX;
+        LONG y = Device->ScrollY < 0 ? -Device->ScrollY : Device->ScrollY;
+
+        if (x < ELAN_SCROLL_NOTCH && y < ELAN_SCROLL_NOTCH)
+        {
+            return;
+        }
+        Device->ScrollWheel = x > y ? MOUSE_HWHEEL : MOUSE_WHEEL;
+    }
+
+    /* Natural: the page goes with the fingers. A positive wheel moves it down, and
+     * a positive horizontal wheel moves it left.
+     */
+    moved = &Device->ScrollY;
+    sign = Device->NaturalScroll ? 1 : -1;
+    if (Device->ScrollWheel == MOUSE_HWHEEL)
+    {
+        moved = &Device->ScrollX;
+        sign = -sign;
+    }
+    if (*moved < 0)
+    {
+        sign = -sign;
+    }
+
+    while (*moved >= ELAN_SCROLL_NOTCH || *moved <= -ELAN_SCROLL_NOTCH)
+    {
+        *moved += *moved < 0 ? ELAN_SCROLL_NOTCH : -ELAN_SCROLL_NOTCH;
+        Device->ScrollSign = sign;
+        Device->TwoFingerWheeled = TRUE;
+        Device->GestureNotches++;
+        Device->LastWheelMs = Now;
+        ElanQueueAction(Device, 0, 0, Device->ScrollWheel, sign * 120);
+    }
 }
 
 /* A flick of two fingers keeps the page moving for a moment, one notch at a
@@ -508,7 +561,7 @@ ElanServiceInertia(
     }
 
     Device->InertiaCount = 0;
-    ElanQueueAction(Device, 0, 0, MOUSE_WHEEL, Device->InertiaSign * 120);
+    ElanQueueAction(Device, 0, 0, Device->ScrollWheel, Device->ScrollSign * 120);
     Device->InertiaNotches--;
     Device->InertiaGap++;
 }
@@ -712,7 +765,6 @@ ElanHandleTouch(
         if ((LONG)contact != Device->PrimaryContact)
         {
             Device->TwoFinger = FALSE;
-            Device->ScrollAccum = 0;
             return;         /* this finger does not exist */
         }
         liveOther = FALSE;  /* the finger that owns the pad is on its own */
@@ -735,7 +787,6 @@ ElanHandleTouch(
     if (buttonsHeld || Device->Dragging || (Device->ButtonUsed && liveOther))
     {
         Device->TwoFinger = FALSE;
-        Device->ScrollAccum = 0;
         Device->FingerDown = FALSE;
         ElanReleaseTap(Device);
 
@@ -813,7 +864,9 @@ ElanHandleTouch(
             Device->PairSpread2 = 0;
             Device->GestureNotches = 0;
             Device->InertiaNotches = 0;
-            Device->ScrollAccum = 0;
+            Device->ScrollWheel = 0;
+            Device->ScrollX = 0;
+            Device->ScrollY = 0;
             Device->LastAverageX = (Device->ContactsX[0] + Device->ContactsX[1]) / 2;
             Device->LastAverageY = (Device->ContactsY[0] + Device->ContactsY[1]) / 2;
             return;
@@ -839,35 +892,7 @@ ElanHandleTouch(
 
         Device->TwoFingerMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
 
-        if ((dy < 0 ? -dy : dy) >= (dx < 0 ? -dx : dx))
-        {
-            Device->ScrollAccum -= dy;      /* finger up, wheel the other way */
-
-            while (Device->ScrollAccum >= ELAN_SCROLL_NOTCH)
-            {
-                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL,
-                                Device->NaturalScroll ? -120 : 120);
-                Device->ScrollAccum -= ELAN_SCROLL_NOTCH;
-                Device->TwoFingerWheeled = TRUE;
-                Device->GestureNotches++;
-                Device->ScrollSign = Device->NaturalScroll ? -1 : 1;
-                Device->LastWheelMs = now;
-            }
-            while (Device->ScrollAccum <= -ELAN_SCROLL_NOTCH)
-            {
-                ElanQueueAction(Device, 0, 0, MOUSE_WHEEL,
-                                Device->NaturalScroll ? 120 : -120);
-                Device->ScrollAccum += ELAN_SCROLL_NOTCH;
-                Device->TwoFingerWheeled = TRUE;
-                Device->GestureNotches++;
-                Device->ScrollSign = Device->NaturalScroll ? 1 : -1;
-                Device->LastWheelMs = now;
-            }
-        }
-        else
-        {
-            Device->ScrollAccum = 0;
-        }
+        ElanScroll(Device, now, dx, dy);
         return;
     }
 
@@ -902,7 +927,6 @@ ElanHandleTouch(
                     Device->InertiaNotches = coast;
                     Device->InertiaGap = 2;
                     Device->InertiaCount = 0;
-                    Device->InertiaSign = Device->ScrollSign;
                     DbgPrint("ELAN1200: coasting %lu notch(es), %lu per second\n",
                              coast, rate);
                 }
@@ -1023,21 +1047,13 @@ ElanHandleTouch(
     /* --- a second tap, and the decision waits on what the finger does ---- */
     if (Device->DragCandidate)
     {
-        ULONG held = now - Device->TouchDownMs;
-
         dx = X - Device->TouchDownX;
         dy = Y - Device->TouchDownY;
 
-        if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= (LONG)Device->DragStartMove)
+        if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= (LONG)Device->DragStartMove ||
+            now - Device->TouchDownMs >= Device->DragWindowMs)
         {
-            ElanStartGrab(Device, dx, dy);
-        }
-        else if (held >= Device->DragWindowMs)
-        {
-            /* v72: a finger that stays down is holding, not clicking. What it
-             * drifted meanwhile is dropped.
-             */
-            ElanStartGrab(Device, 0, 0);
+            ElanStartGrab(Device);
         }
         return;
     }

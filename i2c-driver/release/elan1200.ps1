@@ -199,7 +199,7 @@ $Settings = @(
     ('TapMaxMove',     55,   5,  300, 'Tap: movement allowed'),
     ('DoubleTapArea', 155,  20, 2000, 'Tap: next touch this close'),
     ('DragWindowMs',  450, 100, 1500, 'Drag: hold still to grab (ms)'),
-    ('DragStartMove', 110,  10,  600, 'Drag: or move this far'),
+    ('DragStartMove',  62,  10,  600, 'Drag: or move this far'),
     ('Inertia',         1,   0,    1, 'Scroll inertia'),
     ('PairSpread',     50,   5,  100, 'Two fingers: largest gap (%)')
 )

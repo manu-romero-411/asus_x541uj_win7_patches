@@ -100,8 +100,8 @@ ms. What a touch does if it lands in that time, within 5 mm of the tap:
 
 | The next touch | Windows gets |
 |---|---|
-| lifts before 450 ms and 3.5 mm | the button up, and down again: one more click in the same place |
-| moves 3.5 mm, or stays down 450 ms | nothing: the button is already down, and now it is a drag |
+| lifts before 450 ms and 2 mm | the button up, and down again: one more click in the same place |
+| moves 2 mm, or stays down 450 ms | nothing: the button is already down, and now it is a drag |
 
 Windows and its programs count the presses, so this is enough for triple clicks, and for a
 drag that selects by letters, words or paragraphs after one, two or three taps.
@@ -109,6 +109,15 @@ drag that selects by letters, words or paragraphs after one, two or three taps.
 Any other touch lets go of the button and moves the pointer. So does the one after a tap
 that slid 1 mm: two short strokes in a row are not a tap and a drag. Up to v72 the limits
 were 600 ms and 1 cm, and clicking something and moving on dragged it.
+
+The pointer starts from where it was. Those 2 mm are dropped: up to v74 they were 3.5, and
+came out all at once.
+
+## Scrolling
+
+Two fingers turn a wheel one notch every 60 units, the vertical one (`MOUSE_WHEEL`) or the
+horizontal one (`MOUSE_HWHEEL`, since Vista). The first notch decides which, and it does
+not change until the fingers lift.
 
 ## Known limits
 
