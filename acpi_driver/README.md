@@ -9,12 +9,13 @@ This component lives in `acpi_driver/` in the ASUS X541UJ / F541UJ repository. R
 ## What is included
 
 - `acpi_patch.py`: standard-library-only Python CLI; SHA-256 allowlist for two exact input builds; PE checksum correction; old-signature removal; embedded signing and verification via `osslsigncode`.
+- `windows/`: scripts that make Windows load a patched file you already have; see [Installing](#installing).
 - `tests/`: offline unit tests and optional real-binary/signing integration tests. No Microsoft binaries or private keys are included.
 - `docs/TECHNICAL.md`: exact hashes, offsets, disassembly, and why the patch is limited.
 - `docs/SIGNING.md`: certificate generation, signing, verification, and Windows 7 SHA-1/SHA-256 considerations.
 - `docs/RECOVERY.md`: Test Mode, BCD rollback, DriverStore/WinSxS, and offline recovery.
 
-This component does **not** include `acpi.sys`, a signed driver, a private key, an INF/CAT package, an installer, an ISO, or any automatic changes to BCD/DriverStore/WinSxS. It does not download or upload anything. It produces a signed file locally from an input you supply. Do not redistribute Microsoft binaries or modified derivatives unless you have the necessary rights. The project’s own tooling and documentation are MIT-licensed; that license does not cover Microsoft files.
+This component does **not** include `acpi.sys`, a signed driver, a private key, an INF/CAT package, an ISO, or any automatic changes to BCD/DriverStore/WinSxS. It does not download or upload anything. It produces a signed file locally from an input you supply. Do not redistribute Microsoft binaries or modified derivatives unless you have the necessary rights. The project’s own tooling and documentation are MIT-licensed; that license does not cover Microsoft files.
 
 ## Quick start
 
@@ -84,6 +85,20 @@ sha256sum -c dist/SHA256SUMS
 
 `inspect` reports whether a certificate table exists; it does **not** verify a signature. `verify` verifies the embedded signature and digest against the supplied certificate; it ignores timestamp/CRL/CDP checks for offline use. To verify a pre-existing test certificate on Windows, import only the public `.cer` on the isolated test machine; never import or distribute the private key.
 
+## Installing
+
+Only x64, on the laptop itself, as administrator. **Simulated, not yet confirmed on the laptop.**
+
+1. Copy the `windows/` folder to the laptop. If its `acpi.sys` is not patched yet, put the signed output of `build` in that folder as `acpi-x64.sys`.
+2. Run `INSTALL.bat` and restart.
+3. Run `STATUS.bat`. *Loaded now* has to say `acpi-x541uj.sys`.
+
+The script does not replace `acpi.sys`. It leaves the patched copy next to it, as `acpi-x541uj.sys`, and points the `ImagePath` of the ACPI service to that file, so a repair of the original does not affect the boot. It refuses any file that is not the exact known patched build, or whose signature does not match its contents.
+
+If Windows does not start, press F8 and choose *Last Known Good Configuration*: it brings back the previous `ImagePath`. That is only a way back while `acpi.sys` is a patched one too, so do not restore the original. `UNINSTALL.bat` checks the same thing before it goes back.
+
+An in-place repair of Windows, or reinstalling the ACPI device, sets the original path again.
+
 ## Test Mode and DriverStore: short answer
 
 - **Can Test Mode be disabled?** The BCD flag can be disabled, but a self-test-signed x64 driver should not be expected to load under normal policy; `0xc0000428` is a possible outcome. The x64 machine was not tested with it off. Keep `testsigning on` for the working setup unless you deliberately test a rollback plan. The flag is persistent; F8 is only for one boot. See [RECOVERY.md](docs/RECOVERY.md).
@@ -106,7 +121,7 @@ python3 acpi_patch.py cert --out-dir private --subject "My ACPI Test" --days 365
 python3 -m unittest discover -s tests -v
 ```
 
-All output files are created separately; input files are never modified. Existing outputs are refused unless `--force` is explicit. The tool refuses to patch an unknown input even if the byte pattern happens to match. It does not modify BCD, firmware, partitions, DriverStore, WinSxS, or the live `System32\drivers` directory.
+All output files are created separately; input files are never modified. Existing outputs are refused unless `--force` is explicit. The tool refuses to patch an unknown input even if the byte pattern happens to match. It does not modify BCD, firmware, partitions, DriverStore, WinSxS, or the live `System32\drivers` directory; only the scripts in `windows/` touch the installed system.
 
 ## Repository layout and GitHub CI
 
@@ -114,7 +129,7 @@ All ACPI sources, documentation, and tests live under `acpi_driver/`. The active
 
 The tests use synthetic PE fixtures and optional real-binary integration tests. To run the latter locally, set `ACPI_TEST_ORIGINAL_X64` and/or `ACPI_TEST_ORIGINAL_X86` to your own input files, and set `ACPI_TEST_OSSLSIGNCODE`/`ACPI_TEST_OPENSSL` if those tools are not on `PATH`. The repository contains no fixture binaries. The workflow runs the offline tests and skips unavailable integrations.
 
-Do not commit `inputs/`, `private/`, `dist/`, or any `.sys`; the nested `.gitignore` excludes them by default. The tool does not use GitHub credentials or publish remotely. It is not an installer and does not stage a package in DriverStore.
+Do not commit `inputs/`, `private/`, `dist/`, or any `.sys`; the nested `.gitignore` excludes them by default. The tool does not use GitHub credentials or publish remotely. Nothing here stages a package in DriverStore.
 
 ## References
 

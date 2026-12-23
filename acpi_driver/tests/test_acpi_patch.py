@@ -279,5 +279,18 @@ class OptionalIntegrationTests(unittest.TestCase):
             self.skipTest("set ACPI_TEST_ORIGINAL_X86 / ACPI_TEST_ORIGINAL_X64 to local originals")
 
 
+class WindowsInstallerTests(unittest.TestCase):
+    """windows/acpi-install.ps1 repeats what it needs to recognise the patched build."""
+
+    def test_constants_match_the_profile(self):
+        script = (ROOT / "windows" / "acpi-install.ps1").read_text(encoding="ascii")
+        profile = tool.profile_for_arch("x64")
+        for name, value in (("PatchOffset", f"0x{profile.patch_offset:X}"),
+                            ("CodeSize", str(profile.signature_offset)),
+                            ("CheckSum", f"0x{profile.stripped_checksum:X}"),
+                            ("PatchedSha256", f"'{profile.stripped_sha256}'")):
+            self.assertRegex(script, rf"(?m)^\${name}\s*= {value}$")
+
+
 if __name__ == "__main__":
     unittest.main()

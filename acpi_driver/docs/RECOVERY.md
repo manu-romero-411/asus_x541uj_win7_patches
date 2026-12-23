@@ -48,6 +48,19 @@ bcdedit /store D:\Boot\BCD /set {default} testsigning on
 
 If `{default}` is not the intended entry, use the actual GUID shown by `/enum` for the Windows loader entry; do not invent a GUID. If the store is on the EFI System Partition, replace the example path with the verified path. Reboot and confirm the result. If BitLocker/device encryption is involved, have the recovery key available before changing BCD. Do not change Secure Boot or firmware settings blindly.
 
+## Undoing `windows/INSTALL.bat` offline
+
+F8 and *Last Known Good Configuration* is the first thing to try. From recovery, the same by hand (check the drive letter, and which `ControlSet00N` is `Current` in `Select`):
+
+```cmd
+reg load HKLM\offline C:\Windows\System32\config\SYSTEM
+reg query HKLM\offline\Select
+reg add HKLM\offline\ControlSet001\Services\ACPI /v ImagePath /t REG_EXPAND_SZ /d system32\drivers\ACPI.sys /f
+reg unload HKLM\offline
+```
+
+`System32\drivers\acpi.sys` has to be a patched one, or the result is `0xA5`.
+
 ## Restoring a driver offline
 
 Back up the working signed driver under a distinct name (for example `acpi.firmado.sys`) and keep the public certificate. From recovery, identify the actual Windows drive before copying; this is an example only:
