@@ -37,6 +37,7 @@ class Pad:
         self.pointer = None
         self.latched = b""              # the answer to the last GET_REPORT
         self.queue = deque()
+        self.scan = deque()             # what is left to read of the last scan
         self.commands = []
 
     def touch(self, points, contact=0, start_ms=0, lift=True, **options):
@@ -58,6 +59,18 @@ class Pad:
                 options.get("contacts", 1), pressed, *options.get("size", (28, 53)), 0)))
             due += REPORT_PERIOD_US
         self.queue = deque(sorted(self.queue, key=lambda item: item[0]))
+
+    def next_report(self):
+        """The newest scan, one report per finger. The pad keeps no others: the
+        logs polled at 21 ms show scan times 20 ms apart, not a queue.
+        """
+        if not self.scan:
+            while self.queue and self.queue[0][0] <= self.clock():
+                due, report = self.queue.popleft()
+                if self.scan and due - self.scan[-1][0] > REPORT_PERIOD_US // 2:
+                    self.scan.clear()
+                self.scan.append((due, report))
+        return self.scan.popleft()[1] if self.scan else b""
 
     def write(self, data):
         """A complete write, from its START to a STOP or a repeated START."""
@@ -89,12 +102,10 @@ class Pad:
             answer = HID_DESCRIPTOR
         elif self.pointer == 6:
             answer = self.latched
-        elif self.awake and self.queue and self.queue[0][0] <= self.clock():
-            answer = self.queue.popleft()[1]
-            if self.mode != 3:
-                answer = bytes([6, 0, 1, 0, 1, 1])
         else:
-            answer = b""
+            answer = self.next_report() if self.awake else b""
+            if answer and self.mode != 3:
+                answer = bytes([6, 0, 1, 0, 1, 1])
         self.pointer = None
         yield from answer
         while True:

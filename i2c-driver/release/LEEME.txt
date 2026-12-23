@@ -1,4 +1,4 @@
-ELAN1200 v67 - touchpad del ASUS X541UJ / F541UJ en Windows 7 x64
+ELAN1200 v68 - touchpad del ASUS X541UJ / F541UJ en Windows 7 x64
 ==================================================================
 
 Instalar
@@ -31,12 +31,12 @@ DebugView como administrador con Capture Kernel, y desactiva y activa el
 dispositivo. En un arranque bueno sale esto, en este orden:
 
     ELAN1200: mouclass connected
-    ELAN1200: ***** ELAN1200 v67 *****, BAR0 0x...
+    ELAN1200: ***** ELAN1200 v68 *****, BAR0 0x...
     ELAN1200: controller up after 0 ms
     ELAN1200: SET_POWER(on) -> 0x00000000
     ELAN1200: pad 04f3:3045 -> 0x00000000
     ELAN1200: feature 0x03 is 05 00 03 03 00 -> 0x00000000
-    ELAN1200: v67: touchpad running after 1 attempt(s)
+    ELAN1200: v68: touchpad running after 1 attempt(s)
 
 Y al volver de una suspension, lo mismo desde "controller up", con esto delante:
 

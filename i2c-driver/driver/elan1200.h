@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v67"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v68"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -128,6 +128,7 @@ typedef struct _ELAN1200_DEVICE
     KTIMER              PollTimer;
     KDPC                PollDpc;
     volatile LONG       Polling;
+    BOOLEAN             FastClock;          /* we asked for a finer clock tick */
     ULONG               FailStreak;         /* reads in a row that failed */
     ULONG               MouseStreak;        /* mouse reports with no touch one */
     ULONG               ReportCount;
@@ -170,17 +171,18 @@ typedef struct _ELAN1200_DEVICE
     USHORT              ActionButtons[8];
     LONG                ActionData[8];
 
-    LONG                TouchX;
-    LONG                TouchY;
     LONG                TouchMoved;
     ULONG               TouchDownMs;
     BOOLEAN             FingerDown;
+    BOOLEAN             ButtonUsed;         /* this touch pressed the button: no tap */
 
     /* Two contacts are reported as two separate frames, one per contact id,
      * so a gesture needs both of them tracked at once.
      */
     LONG                ContactsX[2];
     LONG                ContactsY[2];
+    LONG                AnchorsX[2];        /* the same, without the tremor */
+    LONG                AnchorsY[2];
     BOOLEAN             ContactsTip[2];
     BOOLEAN             ContactsSeen[2];
     ULONG               ContactsMs[2];
@@ -205,7 +207,7 @@ typedef struct _ELAN1200_DEVICE
     UCHAR               HeldKind;           /* 0 left, 1 right */
     LONG                SlopX;
     LONG                SlopY;
-    BOOLEAN             SlopPassed;
+    BOOLEAN             SlopHeld;           /* pressed, and the finger has not moved yet */
 
     /* tap and drag: the second quick tap leaves the button held until the
      * finger lifts again
@@ -234,10 +236,11 @@ typedef struct _ELAN1200_DEVICE
     ULONG               InertiaCount;
     LONG                InertiaSign;
 
-    LONG                RemX;               /* sub pixel remainder, see the gain */
-    LONG                RemY;
-    LONG                FiltX;              /* smoothed delta, sixteenths */
-    LONG                FiltY;
+    /* hundredths of a pixel, see ElanMovePointer */
+    LONG                BacklogX;           /* moved by the finger, not smoothed yet */
+    LONG                BacklogY;
+    LONG                ReadyX;             /* smoothed, waiting to be a whole pixel */
+    LONG                ReadyY;
 
     ULONG               ContactWidth;
     ULONG               ContactHeight;

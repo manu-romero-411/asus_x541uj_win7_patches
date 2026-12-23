@@ -13,6 +13,7 @@
 #define ELAN_SCROLL_NOTCH       60      /* pad units per wheel notch */
 #define ELAN_CONTACT_STALE_MS   120     /* no frame for this long = finger gone */
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
+#define ELAN_TREMOR             2       /* pad units a resting finger moves */
 
 /* The class service wants DISPATCH_LEVEL. */
 static VOID
@@ -114,6 +115,20 @@ ElanContactLive(
     return (ULONG)(Now - Device->ContactsMs[Index]) < ELAN_CONTACT_STALE_MS;
 }
 
+/* The pointer stays where it is, whatever was still on its way to it. */
+static VOID
+ElanForgetMotion(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    Device->BacklogX = 0;
+    Device->BacklogY = 0;
+    Device->ReadyX = 0;
+    Device->ReadyY = 0;
+    Device->TapAccX = 0;
+    Device->TapAccY = 0;
+}
+
 /* The buttons are drawn on the bottom strip of the pad, split in the middle.
  *
  * The finger that presses is not always the one the frame talks about: with one
@@ -169,7 +184,7 @@ ElanHandleButtons(
 
     Device->SlopX = 0;              /* a new press starts its own slop */
     Device->SlopY = 0;
-    Device->SlopPassed = FALSE;
+    Device->SlopHeld = TRUE;
 
     /* Bit 0 says a button is down, bit 1 would say it is the one on the
      * right, but this pad has a single switch under the whole surface and
@@ -182,12 +197,12 @@ ElanHandleButtons(
 
         Device->HeldKind = kind;
         Device->InertiaNotches = 0;
-        Device->RemX = 0;
-        Device->RemY = 0;
+        ElanForgetMotion(Device);
         Device->LastTapMs = 0;
         Device->PendingTap = FALSE;
         Device->DragCandidate = FALSE;
         Device->FingerDown = FALSE;
+        Device->ButtonUsed = TRUE;
 
         ElanQueueAction(Device, 0, 0,
                         kind ? MOUSE_RIGHT_BUTTON_DOWN : MOUSE_LEFT_BUTTON_DOWN, 0);
@@ -333,17 +348,48 @@ ElanServicePendingTap(
     ElanQueueClick(Device);
 }
 
-/* Applies the gain and the per report clamp, then moves the pointer.
+/* --- pointer --------------------------------------------------------------
  *
- * Two things made the cursor feel nervous even at half gain. One: the pad
- * quantises, so at half gain every other step of one unit vanished and the
- * rest arrived in jerks - the leftover is kept in a remainder now, so the
- * motion is proportional. Two: while the finger rests the pad still reports
- * a unit or two of noise, a hundred times a second, and that is a cursor
- * trembling under the finger. Steps of one or two units are held in the
- * remainder instead of being sent, so slow real movement still arrives but
- * the tremor does not.
+ * Every unit the finger moves ends up on the screen, whatever its speed:
+ *
+ *     position -> ElanPastTremor -> gain -> Backlog -> smoothing -> Ready -> mouse
+ *
+ * Backlog and Ready are hundredths of a pixel and only lose what they pass on.
+ * Up to v67 steps of one or two units were thrown away, and the smoothing
+ * rounded every report down: at 6 mm/s the pointer covered half of its way, and
+ * below 3 mm/s it did not move at all.
  */
+
+/* A resting finger is reported a unit or two around its place. The anchor stays
+ * put while the finger is within that distance and is dragged along, at that
+ * distance, when it leaves. So the tremor is gone and slow movement is not: once
+ * it has started, every unit counts.
+ */
+static LONG
+ElanPastTremor(
+    LONG Position,
+    _Inout_ PLONG Anchor
+    )
+{
+    LONG step = Position - *Anchor;
+
+    if (step > ELAN_TREMOR)
+    {
+        step -= ELAN_TREMOR;
+    }
+    else if (step < -ELAN_TREMOR)
+    {
+        step += ELAN_TREMOR;
+    }
+    else
+    {
+        step = 0;
+    }
+
+    *Anchor += step;
+    return step;
+}
+
 static VOID
 ElanMovePointer(
     _Inout_ PELAN1200_DEVICE Device,
@@ -351,51 +397,47 @@ ElanMovePointer(
     LONG DeltaY
     )
 {
-    LONG outX;
-    LONG outY;
+    Device->BacklogX += DeltaX * (LONG)Device->Sensitivity;
+    Device->BacklogY += DeltaY * (LONG)Device->Sensitivity;
+}
 
-    if (DeltaX > 2 || DeltaX < -2 || DeltaY > 2 || DeltaY < -2)
-    {
-        Device->RemX += DeltaX * (LONG)Device->Sensitivity;
-        Device->RemY += DeltaY * (LONG)Device->Sensitivity;
-    }
+/* Takes a percentage of the backlog, and returns the whole pixels it makes. */
+static LONG
+ElanSmoothStep(
+    _Inout_ PLONG Backlog,
+    _Inout_ PLONG Ready,
+    LONG Percent,
+    LONG MaxStep
+    )
+{
+    LONG part = *Backlog * Percent / 100;
+    LONG pixels;
 
-    outX = Device->RemX / 100;
-    outY = Device->RemY / 100;
-    Device->RemX -= outX * 100;
-    Device->RemY -= outY * 100;
+    *Backlog -= part;
+    *Ready += part;
+    pixels = *Ready / 100;
+    *Ready -= pixels * 100;
 
-    if (outX == 0 && outY == 0)
+    return pixels > MaxStep ? MaxStep : (pixels < -MaxStep ? -MaxStep : pixels);
+}
+
+/* Once per poll. It goes on for a few polls after the finger stops or lifts,
+ * until the pointer is where the finger left it.
+ */
+static VOID
+ElanServicePointer(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG Percent
+    )
+{
+    LONG x = ElanSmoothStep(&Device->BacklogX, &Device->ReadyX, Percent,
+                            (LONG)Device->MaxStep);
+    LONG y = ElanSmoothStep(&Device->BacklogY, &Device->ReadyY, Percent,
+                            (LONG)Device->MaxStep);
+
+    if (x == 0 && y == 0)
     {
         return;
-    }
-
-    /* v50: this clamp was the speed limit nobody had measured. The pad
-     * reports about seventy times a second, so capping a step at 48 units
-     * capped the finger at 3500 units/s: 115 mm/s, a third of the speed a
-     * normal swipe reaches. Everything faster arrived clipped, which is
-     * exactly what "the pointer goes slower than it should" feels like.
-     */
-    if (outX >  (LONG)Device->MaxStep) outX =  (LONG)Device->MaxStep;
-    if (outX < -(LONG)Device->MaxStep) outX = -(LONG)Device->MaxStep;
-    if (outY >  (LONG)Device->MaxStep) outY =  (LONG)Device->MaxStep;
-    if (outY < -(LONG)Device->MaxStep) outY = -(LONG)Device->MaxStep;
-
-    /* A touchpad is not a mouse: it reports a hundred times a second and the
-     * finger never moves in a straight line, so the raw steps read as a
-     * twitchy pointer even when the gain is low. A precision touchpad in
-     * Windows 10 is smooth for exactly this reason: the position is filtered
-     * before it is turned into a move. This is that filter, an exponential
-     * average of the step, held in sixteenths of a pixel so nothing is lost.
-     */
-    if (Device->Smooth != 0)
-    {
-        LONG alpha = (LONG)(100 - (Device->Smooth > 90 ? 90 : Device->Smooth));
-
-        Device->FiltX += ((outX * 16) - Device->FiltX) * alpha / 100;
-        Device->FiltY += ((outY * 16) - Device->FiltY) * alpha / 100;
-        outX = Device->FiltX / 16;
-        outY = Device->FiltY / 16;
     }
 
     /* While a single finger is down and no button is held, the travel is also
@@ -405,11 +447,11 @@ ElanMovePointer(
      */
     if (Device->FingerDown && !Device->Dragging && Device->HeldButtons == 0)
     {
-        Device->TapAccX += outX;
-        Device->TapAccY += outY;
+        Device->TapAccX += x;
+        Device->TapAccY += y;
     }
 
-    ElanInjectMouse(Device, outX, outY, 0, 0);
+    ElanInjectMouse(Device, x, y, 0, 0);
 }
 
 /* A flick of two fingers keeps the page moving for a moment, one notch at a
@@ -461,6 +503,8 @@ ElanHandleTouch(
     LONG ay;
     LONG prevX;
     LONG prevY;
+    LONG stepX = 0;
+    LONG stepY = 0;
     BOOLEAN hadContact;
     BOOLEAN buttonsHeld;
     BOOLEAN both;
@@ -553,6 +597,8 @@ ElanHandleTouch(
                     Device->PalmMove = 0;
                     Device->ContactsX[contact] = X;
                     Device->ContactsY[contact] = Y;
+                    Device->AnchorsX[contact] = X;
+                    Device->AnchorsY[contact] = Y;
                 }
             }
             else
@@ -579,14 +625,30 @@ ElanHandleTouch(
     Device->ContactsMs[contact] = now;
     Device->ContactsSeen[contact] = TRUE;
 
-    if (tip && !hadContact)
+    if (!hadContact)
     {
         Device->ContactsDownMs[contact] = now;      /* it has just landed */
+        Device->AnchorsX[contact] = X;
+        Device->AnchorsY[contact] = Y;
+    }
+    else if (tip)
+    {
+        stepX = ElanPastTremor(X, &Device->AnchorsX[contact]);
+        stepY = ElanPastTremor(Y, &Device->AnchorsY[contact]);
     }
 
     live0 = ElanContactLive(Device, 0, now);
     live1 = ElanContactLive(Device, 1, now);
     liveOther = (contact == 0) ? live1 : live0;
+
+    /* v68: a finger that has pressed the button is done clicking until it
+     * lifts. What is left of the touch after letting go of the button lasts
+     * about what a tap lasts, and used to count as one: a second click.
+     */
+    if (tip && !hadContact && !liveOther && !buttonsHeld)
+    {
+        Device->ButtonUsed = FALSE;
+    }
 
     /* --- v57: the pad belongs to one finger ------------------------------
      * A second finger that lands more than half the width away, measured in
@@ -655,27 +717,22 @@ ElanHandleTouch(
                  * pad reports a few tens of units of travel that nobody asked
                  * for. The log 31 measures it: 38 units at the 90th percentile
                  * and 47 at the worst, while a real drag is thousands. So the
-                 * travel is held back until it passes ButtonSlop, and then it
-                 * all goes at once, so a drag still loses nothing.
+                 * travel up to ButtonSlop is not for the pointer. It is not
+                 * paid back either: that was a jump at the start of each drag.
                  */
-                if (Device->ButtonSlop != 0 && !Device->SlopPassed)
+                if (buttonsHeld && Device->SlopHeld)
                 {
                     Device->SlopX += dx;
                     Device->SlopY += dy;
 
-                    if ((Device->SlopX < 0 ? -Device->SlopX : Device->SlopX) +
-                        (Device->SlopY < 0 ? -Device->SlopY : Device->SlopY) >=
-                        (LONG)Device->ButtonSlop)
-                    {
-                        ElanMovePointer(Device, Device->SlopX, Device->SlopY);
-                        Device->SlopX = 0;
-                        Device->SlopY = 0;
-                        Device->SlopPassed = TRUE;
-                    }
+                    Device->SlopHeld = (BOOLEAN)(
+                        (Device->SlopX < 0 ? -Device->SlopX : Device->SlopX) +
+                        (Device->SlopY < 0 ? -Device->SlopY : Device->SlopY) <
+                        (LONG)Device->ButtonSlop);
                 }
                 else
                 {
-                    ElanMovePointer(Device, dx, dy);
+                    ElanMovePointer(Device, stepX, stepY);
                 }
             }
         }
@@ -826,7 +883,7 @@ ElanHandleTouch(
              * are not a right click.
              */
             if (duration >= 40 && duration < 250 && Device->TwoFingerMoved < 60 &&
-                !Device->TwoFingerWheeled &&
+                !Device->TwoFingerWheeled && !Device->ButtonUsed &&
                 Device->PairSpread2 < ElanPairLimit2(Device))
             {
                 ElanQueueAction(Device, 0, 0, MOUSE_RIGHT_BUTTON_DOWN, 0);
@@ -878,8 +935,8 @@ ElanHandleTouch(
             DbgPrint("ELAN1200: touch %lu ms, moved %ld, size up to %lu,"
                      " at %lu%%,%lu%%, one finger %s -> %s\n",
                      duration, Device->TouchMoved, Device->ContactMaxSize,
-                     (ULONG)((Device->TouchX * 100) / ELAN_PAD_WIDTH),
-                     (ULONG)((Device->TouchY * 100) / ELAN_PAD_HEIGHT),
+                     (ULONG)((X * 100) / ELAN_PAD_WIDTH),
+                     (ULONG)((Y * 100) / ELAN_PAD_HEIGHT),
                      Device->TapOnlyOne ? "yes" : "no",
                      tap ? "tap" : "not a tap");
             Device->ContactMaxSize = 0;
@@ -895,8 +952,7 @@ ElanHandleTouch(
                              Device->TapAccX, Device->TapAccY);
                     ElanInjectMouse(Device, -Device->TapAccX, -Device->TapAccY, 0, 0);
                 }
-                Device->TapAccX = 0;
-                Device->TapAccY = 0;
+                ElanForgetMotion(Device);
                 Device->PendingTap = TRUE;
                 Device->PendingTapMs = now;
                 Device->LastTapMs = now;
@@ -968,15 +1024,8 @@ ElanHandleTouch(
             Device->TapOnlyOne = FALSE;
             Device->TouchDownMs = now;
             Device->TouchMoved = 0;
-            Device->TouchX = X;
-            Device->TouchY = Y;
-            Device->FiltX = 0;
-            Device->FiltY = 0;
-            Device->TapAccX = 0;
-            Device->TapAccY = 0;
             Device->InertiaNotches = 0;
-            Device->RemX = 0;
-            Device->RemY = 0;
+            ElanForgetMotion(Device);
             return;
         }
 
@@ -999,13 +1048,13 @@ ElanHandleTouch(
              * send, so a few pixels of nudge do the same job.
              */
             ElanMovePointer(Device, dx, dy);
+            ElanServicePointer(Device, 100);
 
-            Device->RemX = 0;
-            Device->RemY = 0;
             Device->CandidateX = X;
             Device->CandidateY = Y;
             Device->DragCandidate = FALSE;
             Device->Dragging = TRUE;
+            Device->SlopHeld = FALSE;
             Device->DragFingerSeen = TRUE;
             Device->DragTravel = 0;
             Device->LastTapMs = 0;
@@ -1042,34 +1091,22 @@ ElanHandleTouch(
         }
 
         Device->InertiaNotches = 0;     /* a finger on the pad stops the coast */
-        Device->RemX = 0;
-        Device->RemY = 0;
+        ElanForgetMotion(Device);
 
         Device->FingerDown = TRUE;
-        Device->FiltX = 0;
-        Device->FiltY = 0;
-        Device->TapAccX = 0;
-        Device->TapAccY = 0;
         Device->TouchDownMs = now;
         Device->TouchMoved = 0;
-        Device->TouchX = X;
-        Device->TouchY = Y;
-        Device->TapOnlyOne = TRUE;
+        Device->TapOnlyOne = (BOOLEAN)!Device->ButtonUsed;
         return;
     }
 
-    dx = X - Device->TouchX;
-    dy = Y - Device->TouchY;
-    Device->TouchX = X;
-    Device->TouchY = Y;
-
-    if (dx == 0 && dy == 0)
+    if (hadContact)
     {
-        return;
+        dx = X - prevX;
+        dy = Y - prevY;
+        Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
     }
-
-    Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-    ElanMovePointer(Device, dx, dy);
+    ElanMovePointer(Device, stepX, stepY);
 }
 
 /* --- entry points ---------------------------------------------------------- */
@@ -1128,6 +1165,7 @@ ElanTouchTick(
     ULONG now = ElanNowMs();
 
     ElanLiftSilentContacts(Device, now);
+    ElanServicePointer(Device, 100 - (LONG)Device->Smooth);
     ElanServicePendingTap(Device, now);
     ElanServiceInertia(Device);
     ElanFlushOneAction(Device);

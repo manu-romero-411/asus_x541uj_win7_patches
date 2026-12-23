@@ -30,6 +30,7 @@
 #include "elan1200.h"
 
 #define ELAN_POLL_MS            10
+#define ELAN_CLOCK_TICK         50000   /* 5 ms, in units of 100 ns */
 #define ELAN_READ_FAIL_STOP     3       /* failed reads in a row: set up again */
 #define ELAN_MOUSE_STREAK_MAX   100     /* a second of mouse reports: wrong mode */
 
@@ -48,14 +49,24 @@ ElanDelayMs(
 
 /* --- polling --------------------------------------------------------------- */
 
+/* The next poll, counted from the start of this one and not from its end: the
+ * pad measures the finger every 10 ms, and any other rhythm turns a steady
+ * movement into long and short steps.
+ */
 static VOID
 ElanArmPoll(
-    PELAN1200_DEVICE Device
+    PELAN1200_DEVICE Device,
+    ULONGLONG Started
     )
 {
     LARGE_INTEGER due;
 
-    due.QuadPart = -(LONGLONG)ELAN_POLL_MS * 10000;
+    due.QuadPart = (LONGLONG)(KeQueryInterruptTime() - Started) -
+                   (LONGLONG)ELAN_POLL_MS * 10000;
+    if (due.QuadPart >= 0)
+    {
+        due.QuadPart = -1;              /* late already: at the next tick */
+    }
     KeSetTimer(&Device->PollTimer, due, &Device->PollDpc);
 }
 
@@ -138,6 +149,7 @@ ElanPollDpc(
     )
 {
     PELAN1200_DEVICE device = (PELAN1200_DEVICE)Context;
+    ULONGLONG started = KeQueryInterruptTime();
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(Argument1);
@@ -153,7 +165,7 @@ ElanPollDpc(
 
     if (device->Polling)
     {
-        ElanArmPoll(device);
+        ElanArmPoll(device, started);
     }
 }
 
@@ -164,8 +176,15 @@ ElanStartPolling(
 {
     Device->FailStreak = 0;
     Device->MouseStreak = 0;
+
+    /* Timers expire on clock ticks, and by default those are 15.6 ms apart: a
+     * 10 ms timer would read the pad 64 times a second and miss a third of it.
+     */
+    ExSetTimerResolution(ELAN_CLOCK_TICK, TRUE);
+    Device->FastClock = TRUE;
+
     InterlockedExchange(&Device->Polling, 1);
-    ElanArmPoll(Device);
+    ElanArmPoll(Device, KeQueryInterruptTime());
 }
 
 /* On return no poll DPC is running or queued. A DPC that was past its first
@@ -185,6 +204,12 @@ ElanStopPolling(
     {
         KeCancelTimer(&Device->PollTimer);
         KeFlushQueuedDpcs();
+    }
+
+    if (Device->FastClock)
+    {
+        ExSetTimerResolution(0, FALSE);
+        Device->FastClock = FALSE;
     }
 
     ElanTouchReset(Device);

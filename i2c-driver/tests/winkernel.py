@@ -42,6 +42,7 @@ MN_START, MN_REMOVE, MN_SET_POWER = 0x00, 0x02, 0x02
 D0, D3 = 1, 4
 SYSTEM_WORKING, SYSTEM_SLEEPING3 = 1, 4
 PASSIVE, DISPATCH = 0, 2
+CLOCK_TICK_US = 15_600          # what Windows 7 does when nobody asks for more
 
 # mov reg, cr8 and mov cr8, reg: how KeRaiseIrql and KeLowerIrql are inlined
 CR8_ACCESS = re.compile(rb"\x44\x0f([\x20\x22])([\xc0-\xc7])", re.DOTALL)
@@ -89,6 +90,7 @@ class Kernel:
 
     def __init__(self, image, registry=None):
         self.now_us = 1_000_000
+        self.tick_us = CLOCK_TICK_US
         self.registry = dict(registry or {})
         self.log = []
         self.mouse = []
@@ -192,7 +194,15 @@ class Kernel:
     def advance(self, microseconds):
         """Move the clock, and the copy the driver reads by itself."""
         self.now_us += microseconds
-        self.put(SHARED_DATA + 8, self.now_us * 10)
+        self.put(SHARED_DATA + 8, self.interrupt_time() * 10)
+
+    def interrupt_time(self):
+        """The time as of the last clock tick, which is all that timers know."""
+        return self.now_us - self.now_us % self.tick_us
+
+    def expiry(self, delay_us):
+        """The clock tick at which a relative timeout expires."""
+        return -(-(self.interrupt_time() + delay_us) // self.tick_us) * self.tick_us
 
     def due_dpc(self):
         """The DPC of a timer that has expired, if one may run now."""
@@ -324,7 +334,7 @@ class Kernel:
                 raise BlueScreen(f"{context.name} waits at DISPATCH_LEVEL")
             context.wait = request.ready
             context.deadline = (None if request.timeout_us is None
-                                else self.now_us + request.timeout_us)
+                                else self.expiry(request.timeout_us))
             return False
         context.finished = True
         context.result = value
@@ -607,7 +617,13 @@ class Kernel:
         """Relative times only, as the driver uses them."""
         self.k_KeCancelTimer(timer)
         delay = -struct.unpack("<q", struct.pack("<Q", due))[0] // 10
-        heapq.heappush(self.timers, (self.now_us + delay, dpc, timer))
+        heapq.heappush(self.timers, (self.expiry(delay), dpc, timer))
+
+    def k_ExSetTimerResolution(self, desired, enable, *_):
+        """Every request has to be given back."""
+        if self.irql != PASSIVE:
+            raise BlueScreen("ExSetTimerResolution above PASSIVE_LEVEL")
+        self.tick_us = desired // 10 if enable & 0xFF else CLOCK_TICK_US
 
     def k_KeCancelTimer(self, timer, *_):
         """Out of the queue."""

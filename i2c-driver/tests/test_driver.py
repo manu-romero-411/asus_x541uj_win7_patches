@@ -13,9 +13,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from winkernel import (D0, D3, IOCTL_MOUSE_ATTRIBUTES, IOCTL_MOUSE_CONNECT, MJ_CREATE,
-                       MJ_INTERNAL_CONTROL, MJ_PNP, MJ_POWER, MN_REMOVE, MN_SET_POWER,
-                       MN_START, SUCCESS, SYSTEM_SLEEPING3, SYSTEM_WORKING, Call, Kernel)
+from winkernel import (CLOCK_TICK_US, D0, D3, IOCTL_MOUSE_ATTRIBUTES,
+                       IOCTL_MOUSE_CONNECT, MJ_CREATE, MJ_INTERNAL_CONTROL, MJ_PNP,
+                       MJ_POWER, MN_REMOVE, MN_SET_POWER, MN_START, SUCCESS,
+                       SYSTEM_SLEEPING3, SYSTEM_WORKING, Call, Kernel)
 
 LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, WHEEL = 0x01, 0x02, 0x04, 0x08, 0x400
 MIDDLE = (1600, 1100)
@@ -197,6 +198,12 @@ class SleepTest(DriverTest):
         self.pc.settle()
         self.assertEqual(self.pad.commands[:2], [b"\x01\x08", b"\x00\x08"])
 
+    def test_clock_is_given_back(self):
+        """The finer clock tick costs battery: only while the pad is read."""
+        self.assertEqual(self.pc.tick_us, 5000)
+        self.pc.call("suspend", self.pc.suspend())
+        self.assertEqual(self.pc.tick_us, CLOCK_TICK_US)
+
     def test_no_button_stays_pressed(self):
         """Closing the lid in the middle of a drag must not leave it dragging."""
         self.pad.touch(line((800, 800), (1800, 800), 100), button=1)
@@ -311,6 +318,38 @@ class TouchTest(DriverTest):
         self.pad.touch([(2600, 2100)] * 20, 1, 5, button=press, contacts=0)
         self.assertEqual(buttons(self.pc.play(1500)), [RIGHT_DOWN, RIGHT_UP])
 
+    def press(self, held, rest, lift=True):
+        """The habit of a Mac: slide to the target and press right there."""
+        slide = line((1000, 900), (1400, 900), 30)
+        self.pad.touch(slide + [(1400, 900)] * (10 + held + rest), lift=lift,
+                       button=[0] * 40 + [1] * held + [0] * rest)
+        return buttons(self.pc.play(1500))
+
+    def test_press_without_lifting(self):
+        """However long the finger stays after the button, it is one click."""
+        for rest in (2, 6, 10, 20, 30, 60):
+            for lift in (True, False):
+                with self.subTest(rest=rest, lift=lift):
+                    self.assertEqual(self.press(8, rest, lift), [LEFT_DOWN, LEFT_UP])
+
+    def test_two_presses_are_two_clicks(self):
+        """A real double click with the button still is one."""
+        self.pad.touch([MIDDLE] * 60, button=[0] * 10 + [1] * 8 + [0] * 8 + [1] * 8 + [0] * 26)
+        self.assertEqual(buttons(self.pc.play(1500)), [LEFT_DOWN, LEFT_UP] * 2)
+
+    def test_tap_after_a_press(self):
+        """The next touch is a new one, and may tap."""
+        self.press(8, 10)
+        self.pad.touch([MIDDLE] * 10)
+        self.assertEqual(buttons(self.pc.play(1500)), [LEFT_DOWN, LEFT_UP])
+
+    def test_press_with_another_finger_resting(self):
+        """Letting go of the button and of the pad is not a two-finger tap."""
+        press = [0] * 10 + [1] * 8 + [0] * 12
+        for contact, x in enumerate((1200, 1700)):
+            self.pad.touch([(x, 1000)] * 30, contact, button=press, contacts=2)
+        self.assertEqual(buttons(self.pc.play(1500)), [LEFT_DOWN, LEFT_UP])
+
     def test_palm(self):
         """Something as big as a palm does nothing."""
         self.pad.touch(line((800, 800), (1800, 900), 50), size=(60, 140))
@@ -333,6 +372,35 @@ class TouchTest(DriverTest):
         self.pc.play(2500)
         self.pad.touch(line((800, 800), (1800, 800), 50))
         self.assertGreater(travel(self.pc.play(1000))[0], 500)
+
+
+class PointerTest(DriverTest):
+    """How the pointer follows the finger."""
+
+    def test_slow_movement_arrives(self):
+        """From 3 mm/s up, the pointer covers the distance of the finger."""
+        for units in (40, 80, 160, 400):
+            with self.subTest(units=units):
+                self.pad.touch(line((800, 1000), (800 + units, 1000), 40))
+                self.assertAlmostEqual(travel(self.pc.play(1000))[0], units * 0.65, delta=3)
+
+    def test_steady_movement_is_steady(self):
+        """10 units per report are 6.5 pixels: sixes and sevens, nothing else."""
+        self.pad.touch(line((800, 1000), (1390, 1000), 60))
+        steps = [packet[1] for packet in self.pc.play(1000)]
+        self.assertLessEqual(set(steps[6:-6]), {6, 7})
+
+    def test_resting_finger_is_still(self):
+        """The tremor of a finger that is not moving never reaches the pointer."""
+        self.pad.touch([(1000 + i * 7 % 3, 1000 + i * 5 % 3) for i in range(200)])
+        self.assertEqual(self.pc.play(3000), [])
+
+    def test_drag_starts_without_a_jump(self):
+        """What the finger slides while pressing is not paid back later."""
+        self.pad.touch([MIDDLE] * 10 + line(MIDDLE, (2100, 1100), 51), button=1)
+        steps = [packet[1] for packet in self.pc.play(1500)]
+        self.assertLessEqual(max(steps), 7)
+        self.assertGreater(sum(steps), 250)
 
 
 if __name__ == "__main__":
