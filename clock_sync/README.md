@@ -12,6 +12,9 @@ A scheduled task runs `clock-sync.ps1` as SYSTEM at boot and on event 10000 of
 NTP server for the time and calls `SetSystemTime`. The result of the last run is in
 `C:\Program Files\clock-sync\last-sync.txt`.
 
+If the clock was off by more than a day it also restarts Explorer, because some tray icons
+are not drawn right after such a jump. Open folder windows close.
+
 ## Why not the Windows Time service
 
 * It refuses corrections of more than 15 hours (`MaxPosPhaseCorrection`, 54000 seconds).

@@ -91,6 +91,13 @@ public static class Clock
 }
 '@
 
+# After a jump of years some tray icons are not drawn right until Explorer starts
+# again. Windows does that by itself, unless the exit code is 1: that is how
+# taskkill ends a process, and why it is not used here.
+function Restart-Shell {
+    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+}
+
 # "Connected" is announced a little before names resolve, so it insists for a minute.
 function Sync-Clock {
     Add-Type -TypeDefinition $Source
@@ -100,6 +107,7 @@ function Sync-Clock {
                 $time = [Clock]::Ask($server)
                 $before = [DateTime]::UtcNow
                 [Clock]::Set($time)
+                if ([Math]::Abs(($time - $before).TotalDays) -gt 1) { Restart-Shell }
                 return '{0:u}  set from {1}, it was {2:u}' -f $time, $server, $before
             } catch {
                 $problem = "$server`: $($_.Exception.Message)"
