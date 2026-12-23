@@ -46,5 +46,5 @@ jobs:
         run: |
           old="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
           gh release create "$NAME" "build/$NAME.zip" --title "$NAME" \
-            --notes "ELAN1200 touchpad driver for Windows 7 x64 (ASUS X541UJ), built from $GITHUB_SHA. Unzip and run INSTALAR.bat as administrator."
+            --notes "ELAN1200 touchpad driver for Windows 7 x64 (ASUS X541UJ), built from $GITHUB_SHA. Unzip and run INSTALL.bat as administrator."
           for tag in $old; do gh release delete "$tag" --yes --cleanup-tag; done

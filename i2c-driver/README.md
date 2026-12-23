@@ -10,8 +10,8 @@ two-finger right click, the physical buttons by zone and palm rejection.
 
 ## Install
 
-Download the zip from the releases, unzip it and run `INSTALAR.bat` as administrator.
-`LEEME.txt`, inside, has the rest (in Spanish).
+Download the zip from the releases, unzip it and run `INSTALL.bat` as administrator.
+`README.txt`, inside, has the rest.
 
 ## State
 
@@ -20,7 +20,8 @@ Download the zip from the releases, unzip it and run `INSTALAR.bat` as administr
 | Installation, signing, start with Windows | working on the laptop since v67 |
 | Suspend and resume | working on the laptop since v67 |
 | Scroll, two-finger click, right button zone | working on the laptop |
-| Pointer at low speed, one click per press | reworked in v68, passes its [tests](driver/BUILDING.md#tests), **pending on the laptop** |
+| Pointer at low speed, one click per press | working on the laptop since v68 |
+| Pressing with one finger and moving with another | since v69, passes its [tests](driver/BUILDING.md#tests), **pending on the laptop** |
 
 ## The hardware, in one table
 
@@ -47,7 +48,7 @@ Download the zip from the releases, unzip it and run `INSTALAR.bat` as administr
 | [06 — Driver architecture](docs/06-driver-architecture.md) | the stack, the files, the limits |
 | [07 — Suspend and resume](docs/07-suspend-resume.md) | why it died after a sleep, and the fix |
 | [08 — Original driver values](docs/08-original-driver-values.md) | what the ASUS driver does and what was taken |
-| [Research notes](docs/research/README.md) | the reverse engineering reports behind 06–08 |
+| [Research notes](docs/research/README.md) | the reverse engineering behind 06–08 |
 | [BUILDING.md](driver/BUILDING.md) | compiling, testing, signing |
 
 ## Layout

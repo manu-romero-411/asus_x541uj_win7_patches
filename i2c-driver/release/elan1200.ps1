@@ -1,21 +1,21 @@
-# elan1200.ps1 - instalar, quitar, configurar y diagnosticar el touchpad ELAN1200
+# elan1200.ps1 - install, remove, configure and diagnose the ELAN1200 touchpad
 #
-# Lo llaman los .bat de esta carpeta. PowerShell 2.0, el que trae Windows 7, y
-# sin acentos a proposito: esa version lee los .ps1 como ANSI.
+# Called by the .bat files of this folder. PowerShell 2.0, the one Windows 7
+# comes with, and ASCII on purpose: that version reads .ps1 files as ANSI.
 
 param(
-    [ValidateSet('instalar', 'quitar', 'configurar', 'estado')]
-    [string]$Accion = 'estado',
-    [string]$Variante = ''
+    [ValidateSet('install', 'remove', 'configure', 'status')]
+    [string]$Action = 'status',
+    [string]$Variant = ''
 )
 
 $HardwareId  = 'PCI\VEN_8086&DEV_9D61&SUBSYS_18D01043'
-$Servicio    = 'HKLM:\SYSTEM\CurrentControlSet\Services\elan1200'
-$Certificado = 'ELAN1200 Test Signing'
-$Aqui        = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Service     = 'HKLM:\SYSTEM\CurrentControlSet\Services\elan1200'
+$Certificate = 'ELAN1200 Test Signing'
+$Here        = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# Lo mismo que hace el Administrador de dispositivos con "Usar disco" y con
-# "Desinstalar", y a diferencia de pnputil dice por que falla.
+# What Device Manager does for "Have Disk" and "Uninstall", and unlike pnputil it
+# says why it fails.
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -66,169 +66,170 @@ public static class Pnp
 }
 '@
 
-function Get-Controladora {
+function Get-Controller {
     Get-WmiObject Win32_PnPEntity | Where-Object { $_.DeviceID -like 'PCI\VEN_8086&DEV_9D61*' }
 }
 
-# Los paquetes instalados se llaman oemNN.inf; solo su contenido dice cual es.
-function Remove-Paquete([string]$Patron) {
+# Installed packages are called oemNN.inf; only their contents tell which is which.
+function Remove-Package([string]$Pattern) {
     Get-ChildItem "$env:SystemRoot\INF\oem*.inf" |
-        Where-Object { Select-String -Path $_.FullName -Pattern $Patron -Quiet } |
+        Where-Object { Select-String -Path $_.FullName -Pattern $Pattern -Quiet } |
         ForEach-Object {
-            Write-Host "   quitando el paquete $($_.Name)"
+            Write-Host "   removing package $($_.Name)"
             & pnputil -f -d $_.Name | Out-Null
         }
 }
 
-# Hasta la v66: un servicio suelto, una tarea que lo arrancaba y un segundo
-# driver (elanown) que nunca llego a instalarse pero dejo su paquete en el
-# almacen. Los ajustes, en Parameters, se conservan.
-function Remove-VersionAntigua {
+# Up to v66: a loose service, a task that started it and a second driver
+# (elanown) that never got installed but left its package in the store. The
+# settings, in Parameters, are kept.
+function Remove-OldVersion {
     & schtasks /delete /f /tn ELAN1200 2>&1 | Out-Null
-    if ((Get-ItemProperty $Servicio -ErrorAction SilentlyContinue).LegacyMode) {
+    if ((Get-ItemProperty $Service -ErrorAction SilentlyContinue).LegacyMode) {
         & sc.exe stop elan1200 | Out-Null
-        Remove-ItemProperty $Servicio LegacyMode
+        Remove-ItemProperty $Service LegacyMode
     }
-    Remove-Paquete 'elanown\.sys|elan1200\.sys'
+    Remove-Package 'elanown\.sys|elan1200\.sys'
     & sc.exe delete elanown | Out-Null
     Remove-Item "$env:SystemRoot\System32\drivers\elanown.sys" -ErrorAction SilentlyContinue
 }
 
-function Show-Estado {
-    $dispositivo = Get-Controladora
-    if (-not $dispositivo) {
-        Write-Host '   8086:9D61 no aparece: esto no es el X541UJ, o la BIOS lo tiene apagado.'
+function Show-Status {
+    $device = Get-Controller
+    if (-not $device) {
+        Write-Host '   8086:9D61 is not there: this is not an X541UJ, or the BIOS has it off.'
         return
     }
-    $codigo = $dispositivo.ConfigManagerErrorCode
-    $texto = switch ($codigo) {
-        0       { 'funciona' }
-        10      { 'el driver arranco y fallo: instala la version diag y mira el log' }
-        12      { 'Windows no encuentra recursos para el dispositivo' }
-        14      { 'hay que reiniciar' }
-        28      { 'sin driver' }
-        39      { 'el .sys no se puede cargar' }
-        52      { 'firma no aceptada: falta reiniciar con el modo de prueba' }
-        default { 'mira ese codigo en el Administrador de dispositivos' }
+    $code = $device.ConfigManagerErrorCode
+    $meaning = switch ($code) {
+        0       { 'working' }
+        10      { 'the driver started and failed: install the diag build and read its log' }
+        12      { 'Windows finds no resources for the device' }
+        14      { 'restart needed' }
+        28      { 'no driver' }
+        39      { 'the .sys cannot be loaded' }
+        52      { 'signature not accepted: restart to enter test mode' }
+        default { 'look that code up in Device Manager' }
     }
-    Write-Host "   $($dispositivo.Name)"
-    Write-Host "   servicio: $($dispositivo.Service)   codigo: $codigo ($texto)"
+    Write-Host "   $($device.Name)"
+    Write-Host "   service: $($device.Service)   code: $code ($meaning)"
 }
 
 function Install-Touchpad {
-    $carpeta = if ($Variante -eq 'diag') { Join-Path $Aqui 'diag' } else { $Aqui }
-    $enPruebas = (& bcdedit /enum '{current}' | Out-String) -match 'testsigning\s+(Yes|S)'
+    $folder = if ($Variant -eq 'diag') { Join-Path $Here 'diag' } else { $Here }
+    # bcdedit answers in the language of Windows: Yes, Si...
+    $testMode = (& bcdedit /enum '{current}' | Out-String) -match 'testsigning\s+(Yes|S)'
 
-    Write-Host '1) Certificado y modo de prueba'
-    & certutil -addstore -f Root "$Aqui\elan1200.cer" | Out-Null
-    & certutil -addstore -f TrustedPublisher "$Aqui\elan1200.cer" | Out-Null
+    Write-Host '1) Certificate and test mode'
+    & certutil -addstore -f Root "$Here\elan1200.cer" | Out-Null
+    & certutil -addstore -f TrustedPublisher "$Here\elan1200.cer" | Out-Null
     & bcdedit /set testsigning on | Out-Null
 
-    Write-Host '2) Restos de versiones anteriores'
-    Remove-VersionAntigua
+    Write-Host '2) Leftovers of previous versions'
+    Remove-OldVersion
 
-    Write-Host '3) Driver (si Windows avisa del editor, instala de todos modos)'
+    Write-Host '3) Driver (if Windows warns about the publisher, install anyway)'
     try {
-        $reiniciar = [Pnp]::Install($HardwareId, "$carpeta\elan1200.inf")
+        $restart = [Pnp]::Install($HardwareId, "$folder\elan1200.inf")
     } catch {
-        Write-Host "   NO SE HA INSTALADO: $($_.Exception.InnerException.Message)"
-        Write-Host '   El detalle queda al final de C:\Windows\INF\setupapi.dev.log'
+        Write-Host "   NOT INSTALLED: $($_.Exception.InnerException.Message)"
+        Write-Host '   The details are at the end of C:\Windows\INF\setupapi.dev.log'
         return
     }
 
-    Write-Host '4) Resultado'
-    Show-Estado
-    if ($reiniciar -or -not $enPruebas) {
+    Write-Host '4) Result'
+    Show-Status
+    if ($restart -or -not $testMode) {
         Write-Host ''
-        Write-Host '   REINICIA para terminar.'
+        Write-Host '   RESTART to finish.'
     }
 }
 
 function Uninstall-Touchpad {
-    $dispositivo = Get-Controladora
-    if ($dispositivo -and $dispositivo.Service -eq 'elan1200') {
-        [void][Pnp]::Uninstall($dispositivo.DeviceID)
+    $device = Get-Controller
+    if ($device -and $device.Service -eq 'elan1200') {
+        [void][Pnp]::Uninstall($device.DeviceID)
     }
-    Remove-VersionAntigua
+    Remove-OldVersion
     & sc.exe delete elan1200 | Out-Null
     Remove-Item "$env:SystemRoot\System32\drivers\elan1200.sys" -ErrorAction SilentlyContinue
-    & certutil -delstore Root $Certificado | Out-Null
-    & certutil -delstore TrustedPublisher $Certificado | Out-Null
+    & certutil -delstore Root $Certificate | Out-Null
+    & certutil -delstore TrustedPublisher $Certificate | Out-Null
 
-    Write-Host 'Quitado. El modo de prueba sigue activo, por si lo usa otro driver:'
+    Write-Host 'Removed. Test mode is still on, in case another driver needs it:'
     Write-Host '    bcdedit /set testsigning off'
 }
 
-# nombre, valor de fabrica, minimo, maximo, que es. Igual que settings.c.
-$Ajustes = @(
-    ('Sensitivity',    65,   5,  400, 'Velocidad del puntero (%)'),
-    ('NaturalScroll',   1,   0,    1, 'Desplazamiento natural'),
-    ('Smooth',         40,   0,   90, 'Suavizado del puntero (%)'),
-    ('MaxStep',       400,  20, 4000, 'Tope de movimiento por informe'),
-    ('ButtonSlop',     60,   0,  600, 'Boton fisico: deriva ignorada'),
-    ('PalmSize',      110,   0,  300, 'Palma: tamano (0 = apagado)'),
-    ('PalmHoldMs',   1200,   0, 5000, 'Palma: cuanto dura (ms)'),
-    ('PalmBreak',     300,  40, 2000, 'Palma: movimiento que la cancela'),
-    ('TopGuard',       15,   0,   60, 'Banda superior ignorada (%)'),
-    ('RightZone',      50,  40,  100, 'Boton derecho: desde que ancho (%)'),
-    ('ButtonBand',     85,  50,  100, 'Botones: desde que altura (%)'),
-    ('TapHoldMs',     150,   0,  400, 'Toque: espera antes del clic (ms)'),
-    ('TapMinMs',       45,   0,  200, 'Toque: duracion minima (ms)'),
-    ('TapMaxMs',      320,  60, 1000, 'Toque: duracion maxima (ms)'),
-    ('TapMaxMove',     55,   5,  300, 'Toque: movimiento permitido'),
-    ('DoubleTapMs',   600, 100, 1500, 'Doble toque: tiempo (ms)'),
-    ('DoubleTapArea', 300,  20, 2000, 'Doble toque: distancia'),
-    ('DragWindowMs',  450, 100, 1500, 'Arrastre: tiempo para agarrar (ms)'),
-    ('DragStartMove', 110,  10,  600, 'Arrastre: distancia para agarrar'),
-    ('Inertia',         1,   0,    1, 'Inercia del scroll'),
-    ('PairSpread',     50,   5,  100, 'Dos dedos: separacion maxima (%)')
+# name, default, minimum, maximum, what it is. Same as settings.c.
+$Settings = @(
+    ('Sensitivity',    65,   5,  400, 'Pointer speed (%)'),
+    ('NaturalScroll',   1,   0,    1, 'Natural scrolling'),
+    ('Smooth',         40,   0,   90, 'Pointer smoothing (%)'),
+    ('MaxStep',       400,  20, 4000, 'Largest movement per report'),
+    ('ButtonSlop',     60,   0,  600, 'Physical button: drift ignored'),
+    ('PalmSize',      110,   0,  300, 'Palm: size (0 = off)'),
+    ('PalmHoldMs',   1200,   0, 5000, 'Palm: how long it lasts (ms)'),
+    ('PalmBreak',     300,  40, 2000, 'Palm: movement that cancels it'),
+    ('TopGuard',       15,   0,   60, 'Top band ignored (%)'),
+    ('RightZone',      50,  40,  100, 'Right button: starts at width (%)'),
+    ('ButtonBand',     85,  50,  100, 'Buttons: start at height (%)'),
+    ('TapHoldMs',     150,   0,  400, 'Tap: wait before the click (ms)'),
+    ('TapMinMs',       45,   0,  200, 'Tap: shortest (ms)'),
+    ('TapMaxMs',      320,  60, 1000, 'Tap: longest (ms)'),
+    ('TapMaxMove',     55,   5,  300, 'Tap: movement allowed'),
+    ('DoubleTapMs',   600, 100, 1500, 'Double tap: time (ms)'),
+    ('DoubleTapArea', 300,  20, 2000, 'Double tap: distance'),
+    ('DragWindowMs',  450, 100, 1500, 'Drag: time to grab (ms)'),
+    ('DragStartMove', 110,  10,  600, 'Drag: distance to grab'),
+    ('Inertia',         1,   0,    1, 'Scroll inertia'),
+    ('PairSpread',     50,   5,  100, 'Two fingers: largest gap (%)')
 )
 
-function Edit-Ajustes {
-    $clave = "$Servicio\Parameters"
-    if (-not (Test-Path $clave)) { [void](New-Item $clave -Force) }
+function Edit-Settings {
+    $key = "$Service\Parameters"
+    if (-not (Test-Path $key)) { [void](New-Item $key -Force) }
     while ($true) {
         Clear-Host
-        Write-Host 'Se aplican solos en dos segundos. 31 unidades son un milimetro.'
+        Write-Host 'Changes apply by themselves in two seconds. 31 units are a millimetre.'
         Write-Host ''
-        $guardados = Get-ItemProperty $clave -ErrorAction SilentlyContinue
-        for ($i = 0; $i -lt $Ajustes.Count; $i++) {
-            $nombre, $defecto, $minimo, $maximo, $que = $Ajustes[$i]
-            $valor = $guardados.$nombre
-            if ($valor -eq $null) { $valor = $defecto }
-            '{0,3}) {1,-38}{2,6}   ({3}-{4}, de fabrica {5})' -f
-                ($i + 1), $que, $valor, $minimo, $maximo, $defecto | Write-Host
+        $saved = Get-ItemProperty $key -ErrorAction SilentlyContinue
+        for ($i = 0; $i -lt $Settings.Count; $i++) {
+            $name, $default, $minimum, $maximum, $what = $Settings[$i]
+            $value = $saved.$name
+            if ($value -eq $null) { $value = $default }
+            '{0,3}) {1,-38}{2,6}   ({3}-{4}, default {5})' -f
+                ($i + 1), $what, $value, $minimum, $maximum, $default | Write-Host
         }
         Write-Host ''
-        $opcion = Read-Host 'Numero, "fabrica" para restaurar todo, o Intro para salir'
-        if ($opcion -eq '') { return }
-        if ($opcion -eq 'fabrica') {
-            foreach ($ajuste in $Ajustes) {
-                Set-ItemProperty $clave $ajuste[0] $ajuste[1] -Type DWord
+        $choice = Read-Host 'Number, "defaults" to restore everything, or Enter to leave'
+        if ($choice -eq '') { return }
+        if ($choice -eq 'defaults') {
+            foreach ($setting in $Settings) {
+                Set-ItemProperty $key $setting[0] $setting[1] -Type DWord
             }
             continue
         }
-        if ($opcion -notmatch '^\d+$' -or [int]$opcion -lt 1 -or [int]$opcion -gt $Ajustes.Count) {
+        if ($choice -notmatch '^\d+$' -or [int]$choice -lt 1 -or [int]$choice -gt $Settings.Count) {
             continue
         }
-        $nombre, $defecto, $minimo, $maximo, $que = $Ajustes[[int]$opcion - 1]
-        $valor = Read-Host "$que ($minimo-$maximo)"
-        if ($valor -match '^\d+$' -and [int]$valor -ge $minimo -and [int]$valor -le $maximo) {
-            Set-ItemProperty $clave $nombre ([int]$valor) -Type DWord
+        $name, $default, $minimum, $maximum, $what = $Settings[[int]$choice - 1]
+        $value = Read-Host "$what ($minimum-$maximum)"
+        if ($value -match '^\d+$' -and [int]$value -ge $minimum -and [int]$value -le $maximum) {
+            Set-ItemProperty $key $name ([int]$value) -Type DWord
         }
     }
 }
 
-$usuario = New-Object Security.Principal.WindowsPrincipal(
+$user = New-Object Security.Principal.WindowsPrincipal(
     [Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $usuario.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Host 'Ejecutalo como administrador (boton derecho).'
+if (-not $user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host 'Run it as administrator (right click).'
     exit 1
 }
 
-switch ($Accion) {
-    'instalar'   { Install-Touchpad }
-    'quitar'     { Uninstall-Touchpad }
-    'configurar' { Edit-Ajustes }
-    'estado'     { Show-Estado }
+switch ($Action) {
+    'install'   { Install-Touchpad }
+    'remove'    { Uninstall-Touchpad }
+    'configure' { Edit-Settings }
+    'status'    { Show-Status }
 }
