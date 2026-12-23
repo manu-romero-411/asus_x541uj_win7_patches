@@ -83,6 +83,10 @@ the pointer covered half the distance at 6 mm/s and none below 3 mm/s.
 A press of the button ends the clicking of that touch. What is left of it after the button
 is released looks exactly like a tap, and used to add a second click.
 
+While the button is down one finger presses and any other points, however far apart they
+are and however flat the thumb is. The rules against resting hands (second finger more
+than half a pad away, palm size) come back when the finger that pressed has lifted.
+
 ## Known limits
 
 * One report per poll. With two fingers the pad sends two reports per scan, so scrolling

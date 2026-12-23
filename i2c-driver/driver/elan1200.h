@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v68"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v69"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -205,6 +205,7 @@ typedef struct _ELAN1200_DEVICE
 
     UCHAR               HeldButtons;
     UCHAR               HeldKind;           /* 0 left, 1 right */
+    ULONG               Presser;            /* the finger on the button */
     LONG                SlopX;
     LONG                SlopY;
     BOOLEAN             SlopHeld;           /* pressed, and the finger has not moved yet */

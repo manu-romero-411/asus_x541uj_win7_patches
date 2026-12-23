@@ -395,6 +395,24 @@ class PointerTest(DriverTest):
         self.pad.touch([(1000 + i * 7 % 3, 1000 + i * 5 % 3) for i in range(200)])
         self.assertEqual(self.pc.play(3000), [])
 
+    def test_one_finger_presses_and_another_points(self):
+        """Near or far, and with the thumb flat: the pointer follows the finger that
+        moves, with the button down and after it, until the thumb lifts.
+        """
+        press = [0] * 10 + [1] * 50 + [0] * 20
+        for thumb, start, size in (((900, 2100), (1200, 1000), (28, 53)),
+                                   ((500, 2100), (1900, 900), (28, 53)),
+                                   ((900, 2100), (1200, 1000), (70, 120))):
+            with self.subTest(thumb=thumb, size=size):
+                self.pad.touch([thumb] * 80, 0, button=press, contacts=2, size=size)
+                self.pad.touch([start] * 20 + line(start, (start[0] + 500, start[1]), 60),
+                               1, button=press, contacts=0)
+                packets = self.pc.play(2000)
+                self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
+                self.assertAlmostEqual(travel(packets)[0], 325, delta=10)
+                self.assertNotIn(WHEEL, [packet[3] for packet in packets])
+                self.pc.play(1500)
+
     def test_drag_starts_without_a_jump(self):
         """What the finger slides while pressing is not paid back later."""
         self.pad.touch([MIDDLE] * 10 + line(MIDDLE, (2100, 1100), 51), button=1)

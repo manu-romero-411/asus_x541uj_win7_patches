@@ -138,30 +138,31 @@ ElanForgetMotion(
  * ElanHandleTouch to file it: a finger that lands and presses in one go has no
  * history yet, and that used to turn every such press into a left click.
  */
-static BOOLEAN
-ElanPressedOnTheRight(
+static ULONG
+ElanPressingFinger(
     _In_ PELAN1200_DEVICE Device,
     _In_ ULONG Now,
     _In_ const UCHAR *Frame
     )
 {
-    ULONG other = (Frame[3] >> 4) ^ 1;
-    LONG x = Frame[4] | (Frame[5] << 8);
-    LONG y = Frame[6] | (Frame[7] << 8);
+    ULONG own = Frame[3] >> 4;
+    ULONG other = own ^ 1;
 
-    if (other <= 1 && ElanContactLive(Device, other, Now) &&
-        Device->ContactsY[other] > y)
-    {
-        x = Device->ContactsX[other];
-        y = Device->ContactsY[other];
-    }
+    return (other <= 1 && ElanContactLive(Device, other, Now) &&
+            Device->ContactsY[other] > (Frame[6] | (Frame[7] << 8))) ? other : own;
+}
 
-    DbgPrint("ELAN1200: physical press at %ld,%ld\n", x, y);
-
+static BOOLEAN
+ElanOnRightButton(
+    _In_ PELAN1200_DEVICE Device,
+    LONG X,
+    LONG Y
+    )
+{
     return (BOOLEAN)(Device->RightZone < 100 &&
                      (Device->ButtonBand >= 100 ||
-                      ((ULONG)y * 100) / ELAN_PAD_HEIGHT >= Device->ButtonBand) &&
-                     ((ULONG)x * 100) / ELAN_PAD_WIDTH >= Device->RightZone);
+                      ((ULONG)Y * 100) / ELAN_PAD_HEIGHT >= Device->ButtonBand) &&
+                     ((ULONG)X * 100) / ELAN_PAD_WIDTH >= Device->RightZone);
 }
 
 static VOID
@@ -193,9 +194,21 @@ ElanHandleButtons(
      */
     if (pressed && !wasPressed)
     {
-        UCHAR kind = (UCHAR)(right || ElanPressedOnTheRight(Device, Now, Frame));
+        LONG x = Frame[4] | (Frame[5] << 8);
+        LONG y = Frame[6] | (Frame[7] << 8);
+        UCHAR kind;
 
+        Device->Presser = ElanPressingFinger(Device, Now, Frame);
+        if (Device->Presser != (ULONG)(Frame[3] >> 4))
+        {
+            x = Device->ContactsX[Device->Presser];
+            y = Device->ContactsY[Device->Presser];
+        }
+        DbgPrint("ELAN1200: physical press at %ld,%ld\n", x, y);
+
+        kind = (UCHAR)(right || ElanOnRightButton(Device, x, y));
         Device->HeldKind = kind;
+        Device->ExtraIgnored = FALSE;   /* one presses, the others point */
         Device->InertiaNotches = 0;
         ElanForgetMotion(Device);
         Device->LastTapMs = 0;
@@ -519,7 +532,7 @@ ElanHandleTouch(
      */
     if (contact > 1)
     {
-        if (!Device->ExtraIgnored)
+        if (!Device->ExtraIgnored && !Device->ButtonUsed)
         {
             ElanGiveUpToFirstFinger(Device, now, "a third finger");
         }
@@ -545,7 +558,8 @@ ElanHandleTouch(
         }
     }
 
-    if (Device->PalmSize != 0)
+    /* v69: a thumb that presses the button is flat and as big as a palm */
+    if (Device->PalmSize != 0 && !Device->ButtonUsed)
     {
         if (tip && !Device->PalmSeen &&
             (Device->ContactWidth >= Device->PalmSize ||
@@ -663,7 +677,8 @@ ElanHandleTouch(
         Device->PrimaryContact = -1;
     }
 
-    if (!Device->ExtraIgnored && live0 && live1 && ElanPairWiderThanHalf(Device))
+    if (!Device->ExtraIgnored && !Device->ButtonUsed &&
+        live0 && live1 && ElanPairWiderThanHalf(Device))
     {
         ElanGiveUpToFirstFinger(Device, now,
                                 "second finger more than half a pad away");
@@ -690,8 +705,11 @@ ElanHandleTouch(
      * A button is down, either the physical one or the one a second tap left
      * held. Gestures are off: no scrolling, no second click, and any finger
      * on the pad moves the pointer while the button stays down.
+     *
+     * v69: and it stays that way while the finger that pressed is still there.
+     * It landed to press, so what the other one does is pointing, not scrolling.
      */
-    if (buttonsHeld || Device->Dragging)
+    if (buttonsHeld || Device->Dragging || (Device->ButtonUsed && liveOther))
     {
         Device->TwoFinger = FALSE;
         Device->ScrollAccum = 0;
@@ -719,8 +737,9 @@ ElanHandleTouch(
                  * and 47 at the worst, while a real drag is thousands. So the
                  * travel up to ButtonSlop is not for the pointer. It is not
                  * paid back either: that was a jump at the start of each drag.
+                 * Only for the finger that presses: the others are not pushing.
                  */
-                if (buttonsHeld && Device->SlopHeld)
+                if (buttonsHeld && Device->SlopHeld && contact == Device->Presser)
                 {
                     Device->SlopX += dx;
                     Device->SlopY += dy;
