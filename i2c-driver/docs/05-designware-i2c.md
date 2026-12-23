@@ -92,10 +92,10 @@ check IC_TX_ABRT_SOURCE; clear with a read of IC_CLR_TX_ABRT
 Read (HID-over-I²C "write register then read"):
 
 ```
-IC_DATA_CMD = reg_lo | (2 bytes > 1 ? RESTART : 0)   // repeated start, no stop
-IC_DATA_CMD = reg_hi | (1 ? RESTART : 0)
+IC_DATA_CMD = reg_lo
+IC_DATA_CMD = reg_hi
 for i in 0..n-1:
-    IC_DATA_CMD = CMD | (last ? STOP : 0)
+    IC_DATA_CMD = CMD | (first ? RESTART : 0) | (last ? STOP : 0)
     wait until IC_STATUS.RFNE (bit3) set
     data[i] = IC_DATA_CMD & 0xFF
 ```
@@ -104,13 +104,15 @@ Error handling: if `IC_TX_ABRT_SOURCE` is non-zero, read `IC_CLR_TX_ABRT`, and r
 whole transfer once. A NAK on the address usually means the pad is asleep — send
 `SET_POWER(ON)`, wait 10 ms, retry.
 
+`RESTART` goes out *before* the byte that carries it. An earlier version of this page had
+it on the address bytes, and so had the driver: the pad received half an address and
+answered with an input report. Since v67 the driver writes the address, stops, and reads,
+which is what every good answer in the logs came from.
+
 ## Notes for Windows 7
 
 * Everything above is plain MMIO + polling: no DMA, no interrupts on the controller, no
   `SpbCx`. About 200 lines of C.
-* Do **not** touch the LPSS private block unless the DesignWare block does not respond;
-  the firmware normally leaves the controller in a usable state and Windows 7 does not
-  program the LPSS clock/power gates.
-* Clock gating: on some LPSS parts the DesignWare block is only reachable after the
-  private `LPSS_PRIV_RESETS` bit is cleared. If `IC_COMP_TYPE` reads `0xFFFFFFFF`,
-  look there first.
+* The LPSS private block has to be taken out of reset first, `0x204 = 0` and then `7`, on
+  every trip to D0. A cold boot of this laptop leaves it in reset too (log of 22/12:
+  `resets 0x00000000 -> 0x00000007`), and until then `IC_COMP_TYPE` reads zero.

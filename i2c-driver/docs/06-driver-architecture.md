@@ -1,0 +1,73 @@
+# 06 — Driver architecture
+
+One driver, `elan1200.sys`, installed on the I²C controller and declared as a mouse:
+
+```
+win32k (raw input)
+   |
+mouclass.sys        upper filter of every device of class Mouse
+   |                - hands over MouseClassServiceCallback
+   |                - power policy owner: asks for D3 and D0
+elan1200.sys        function driver of PCI\VEN_8086&DEV_9D61&SUBSYS_18D01043
+   |                - DesignWare master, HID over I2C, gestures
+acpi.sys            runs _PS0 / _PS3 of \_SB.PCI0.I2C1
+   |
+pci.sys             BAR, config space
+```
+
+## Why on the controller and not on the pad
+
+Windows 7 has no I²C bus driver for this chip, so nobody enumerates the ACPI node of
+the pad. It would be hidden anyway: `OSYS` is below `0x07DC` on Windows 7 and several
+methods of the touchpad nodes check it ([research/INFORME_BIOS.md](research/INFORME_BIOS.md)).
+The PCI function is there, it has resources, and nothing else claims it.
+
+## Why class Mouse
+
+Everything the driver needs from Windows comes with that one line of the INF:
+
+| Needed | Up to v66 | Now |
+|---|---|---|
+| A way into the pointer | sweep every driver in memory, or a hard-coded offset into one build of `mouclass.sys` | `IOCTL_INTERNAL_MOUSE_CONNECT`, the documented contract |
+| Starting with Windows | a scheduled task running `sc start` | Plug and Play |
+| The BAR | ports `0xCF8`/`0xCFC`, racing with `pci.sys` | `IRP_MN_START_DEVICE` |
+| Power after a sleep | clock jumps, D3hot cycles, a second driver | `mouclass.sys` asks for D0, see [07](07-suspend-resume.md) |
+
+A HID minidriver would be the textbook answer, but Windows 7 has no precision touchpad
+support: `hidclass.sys` would expose a digitizer that nothing consumes, and gestures
+would still have to be turned into mouse packets here.
+
+## Files
+
+| File | Contents |
+|---|---|
+| `elan1200.c` | PnP, power, mouclass connection, worker thread, polling |
+| `dwi2c.c` | DesignWare master, HID over I²C commands |
+| `touch.c` | touch reports in, mouse packets out. No hardware |
+| `settings.c` | the registry values, in one table |
+| `elan1200.inf` | installation |
+
+## Who touches the hardware
+
+The poll DPC, every 10 ms, and the worker thread. Never both: the worker takes `HwLock`
+and stops the DPC before it does anything. v66 did not, and wrote the touchpad mode in
+the middle of the DPC's reads; the "1358 byte" data register of log 45 was most likely
+that.
+
+`ElanBringUp` is the only way up. Cold start, resume and a pad that stopped answering
+all go through it, and it is retried for as long as it takes.
+
+## Polling and not the interrupt
+
+The pad's interrupt is GSI 109, a line of the ACPI node, not of the PCI function. Windows
+7 does not assign it to this device, so the pad is read every 10 ms, which is also its
+report rate. Each read is 16 bytes at 107 kHz: about 1.4 ms of a DPC.
+
+## Known limits
+
+* One report per poll. With two fingers the pad sends two reports per scan, so scrolling
+  is sampled at 50 Hz.
+* No precision touchpad: three-finger gestures and per-pixel scrolling need Windows 8.
+* There is no "ignore the pad while typing" any more. v66 had the code, but it compared
+  `DEVICE_OBJECT.Size` with the size of the bare structure, so it could never match and
+  the hook was never installed. A proper one is a keyboard filter driver.

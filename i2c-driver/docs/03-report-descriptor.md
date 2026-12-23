@@ -107,7 +107,7 @@ ScanTime step: min 10 median 70 max 80 x100us -> ~143 Hz median report rate
    `ContactCount` > 1 with several reports per frame.
 
 Because report 0x01 never appears, a Windows 7 driver has two options
-(see [06-windows7-driver-design.md](06-windows7-driver-design.md)):
+(see [06-driver-architecture.md](06-driver-architecture.md)):
 
 * **A** — synthesise relative mouse reports from the absolute 0x04 stream (pointer works
   immediately, no precision touchpad);
