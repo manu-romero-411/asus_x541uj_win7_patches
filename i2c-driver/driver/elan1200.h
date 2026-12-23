@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v71"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v72"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -155,8 +155,8 @@ typedef struct _ELAN1200_DEVICE
     ULONG               TapMaxMove;         /* pad units, about 31 per millimetre */
     ULONG               DoubleTapMs;        /* speed: how close in time */
     ULONG               DoubleTapArea;      /* area: how close on the pad */
-    ULONG               DragWindowMs;       /* how long a second tap may stay down */
-    ULONG               DragStartMove;      /* and how far it must move to grab */
+    ULONG               DragWindowMs;       /* a second tap that stays down this long grabs */
+    ULONG               DragStartMove;      /* and so does one that moves this far */
     ULONG               InertiaOn;
     ULONG               PairSpread;         /* percent of the width */
 

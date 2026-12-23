@@ -93,6 +93,20 @@ While the button is down one finger presses and any other points, however far ap
 are and however flat the thumb is. The rules against resting hands (second finger more
 than half a pad away, palm size) come back when the finger that pressed has lifted.
 
+## Tap and drag
+
+The click of a tap waits `TapHoldMs`, 150 ms, in case a second touch turns it into a grab.
+That touch is then one of three things:
+
+| The second touch | Windows gets |
+|---|---|
+| lifts before 450 ms and 3.5 mm | a double click |
+| moves 3.5 mm | the button down where the pointer was, and then the movement |
+| stays down 450 ms | the button down where the pointer was |
+
+If the second touch came later than those 150 ms the first click is already out, and the
+button goes down 6 pixels aside so that the two do not make a double click.
+
 ## Known limits
 
 * One report per poll. With two fingers the pad sends two reports per scan, so scrolling

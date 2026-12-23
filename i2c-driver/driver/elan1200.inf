@@ -14,7 +14,7 @@ Signature="$WINDOWS NT$"
 Class=Mouse
 ClassGuid={4D36E96F-E325-11CE-BFC1-08002BE10318}
 Provider=%PROVIDER%
-DriverVer=12/23/2026,1.0.0.71
+DriverVer=12/23/2026,1.0.0.72
 
 [DestinationDirs]
 DefaultDestDir=12

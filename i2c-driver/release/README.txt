@@ -1,4 +1,4 @@
-ELAN1200 v71 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
+ELAN1200 v72 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
 =====================================================================
 
 Install
@@ -37,12 +37,12 @@ DebugView as administrator with Capture Kernel, and disable and enable the devic
 A good start prints this, in this order:
 
     ELAN1200: mouclass connected
-    ELAN1200: ***** ELAN1200 v71 *****, BAR0 0x...
+    ELAN1200: ***** ELAN1200 v72 *****, BAR0 0x...
     ELAN1200: controller up after 0 ms
     ELAN1200: SET_POWER(on) -> 0x00000000
     ELAN1200: pad 04f3:3045 -> 0x00000000
     ELAN1200: feature 0x03 is 05 00 03 03 00 -> 0x00000000
-    ELAN1200: v71: touchpad running after 1 attempt(s)
+    ELAN1200: v72: touchpad running after 1 attempt(s)
 
 And coming back from sleep, the same from "controller up" on, preceded by:
 

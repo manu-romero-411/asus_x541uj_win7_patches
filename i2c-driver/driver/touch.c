@@ -13,6 +13,7 @@
 #define ELAN_SCROLL_NOTCH       60      /* pad units per wheel notch */
 #define ELAN_CONTACT_STALE_MS   120     /* no frame for this long = finger gone */
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
+#define ELAN_GRAB_ASIDE         6       /* pixels, out of the double click box (4) */
 #define ELAN_TREMOR             2       /* pad units a resting finger moves */
 
 /* The class service wants DISPATCH_LEVEL. */
@@ -465,6 +466,60 @@ ElanServicePointer(
     }
 
     ElanInjectMouse(Device, x, y, 0, 0);
+}
+
+/* A second tap that moves or stays down: the button goes down and stays down.
+ *
+ * v72: it goes down where the pointer was left, which is on the thing to grab,
+ * and what the finger has moved to get here comes after. Up to v71 it came
+ * before, 3.5 mm or some 55 pixels, and the press missed a title bar whenever
+ * the drag went up or down.
+ *
+ * If the click of the first tap is still in hand it is dropped, and Windows sees
+ * a single press. If it has already gone out, a press in the same place would be
+ * a double click and maximise the window: a few pixels aside, it is not.
+ */
+static VOID
+ElanStartGrab(
+    _Inout_ PELAN1200_DEVICE Device,
+    LONG DeltaX,
+    LONG DeltaY
+    )
+{
+    LONG x = DeltaX * (LONG)Device->Sensitivity / 100;
+    LONG y = DeltaY * (LONG)Device->Sensitivity / 100;
+    LONG asideX = 0;
+    LONG asideY = 0;
+
+    if (!Device->PendingTap)
+    {
+        if ((x < 0 ? -x : x) >= (y < 0 ? -y : y))
+        {
+            asideX = x < 0 ? -ELAN_GRAB_ASIDE : ELAN_GRAB_ASIDE;
+        }
+        else
+        {
+            asideY = y < 0 ? -ELAN_GRAB_ASIDE : ELAN_GRAB_ASIDE;
+        }
+    }
+
+    DbgPrint("ELAN1200: grab after %lu ms, moved %ld,%ld units, first click %s\n",
+             ElanNowMs() - Device->CandidateMs, DeltaX, DeltaY,
+             Device->PendingTap ? "dropped" : "already sent");
+
+    Device->DragCandidate = FALSE;
+    Device->PendingTap = FALSE;
+    Device->LastTapMs = 0;
+    Device->Dragging = TRUE;
+    Device->DragFingerSeen = TRUE;
+    Device->DragTravel = 0;
+    Device->SlopHeld = FALSE;
+
+    ElanQueueAction(Device, asideX, asideY, MOUSE_LEFT_BUTTON_DOWN, 0);
+    if (x != asideX || y != asideY)
+    {
+        ElanQueueAction(Device, x - asideX, y - asideY, 0, 0);
+    }
 }
 
 /* A flick of two fingers keeps the page moving for a moment, one notch at a
@@ -1022,67 +1077,17 @@ ElanHandleTouch(
         dx = X - Device->CandidateX;
         dy = Y - Device->CandidateY;
 
-        if (held >= Device->DragWindowMs)
-        {
-            /* Too long down to be the start of a drag: it is a click, and it
-             * stays a click. The finger can keep moving the pointer.
-             */
-            DbgPrint("ELAN1200: %lu ms down, past the %lu ms grab window -> click\n",
-                     held, Device->DragWindowMs);
-
-            Device->DragCandidate = FALSE;
-            Device->LastTapMs = 0;
-            if (Device->PendingTap)
-            {
-                Device->PendingTap = FALSE;
-                ElanQueueClick(Device);
-            }
-            ElanQueueClick(Device);
-
-            Device->FingerDown = TRUE;
-            Device->TapOnlyOne = FALSE;
-            Device->TouchDownMs = now;
-            Device->TouchMoved = 0;
-            Device->InertiaNotches = 0;
-            ElanForgetMotion(Device);
-            return;
-        }
-
         if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= (LONG)Device->DragStartMove)
         {
-            DbgPrint("ELAN1200: grab after %lu ms, moved %ld units\n",
-                     now - Device->CandidateMs,
-                     (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy));
-
-            /* Move the pointer BEFORE pressing.
-             *
-             * Windows only calls the second press a double click if it lands
-             * within a few pixels of the first one. By the time a second tap
-             * has meant "grab" the finger has moved, so the pointer is
-             * already outside that box and Explorer sees a press, not a
-             * double click: the window is grabbed instead of maximised, and
-             * a maximised window is what ended up snapped to an edge.
-             *
-             * When the grab comes from holding still there is no movement to
-             * send, so a few pixels of nudge do the same job.
+            ElanStartGrab(Device, dx, dy);
+        }
+        else if (held >= Device->DragWindowMs)
+        {
+            /* v72: a finger that stays down is holding, not clicking. This was
+             * a double click, and whoever took a moment to move, or moved
+             * slowly, never got a grab. What it drifted meanwhile is dropped.
              */
-            ElanMovePointer(Device, dx, dy);
-            ElanServicePointer(Device, 100);
-
-            Device->CandidateX = X;
-            Device->CandidateY = Y;
-            Device->DragCandidate = FALSE;
-            Device->Dragging = TRUE;
-            Device->SlopHeld = FALSE;
-            Device->DragFingerSeen = TRUE;
-            Device->DragTravel = 0;
-            Device->LastTapMs = 0;
-            Device->PendingTap = FALSE;     /* the grab wins over the click */
-            ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
-
-            /* the finger is already where it is: drag from here, no jump */
-            Device->ContactsX[contact] = X;
-            Device->ContactsY[contact] = Y;
+            ElanStartGrab(Device, 0, 0);
         }
         return;
     }

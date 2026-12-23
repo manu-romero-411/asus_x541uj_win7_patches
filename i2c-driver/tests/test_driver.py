@@ -273,18 +273,6 @@ class TouchTest(DriverTest):
                 self.assertEqual(buttons(self.pc.play(1500)),
                                  [LEFT_DOWN, LEFT_UP] * 2)
 
-    def test_tap_and_drag(self):
-        """The second tap comes while the first is still held back (TapHoldMs), so
-        Windows sees one long press and no click before it.
-        """
-        for lift in (True, False):
-            with self.subTest(lift=lift):
-                self.pad.touch([MIDDLE] * 8, lift=lift)
-                self.pad.touch(line(MIDDLE, (2400, 1100), 40), start_ms=215, lift=lift)
-                packets = self.pc.play(2000)
-                self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
-                self.assertGreater(travel(packets)[0], 700 * GAIN)
-
     def test_two_finger_tap(self):
         """A right click."""
         for lift in (True, False):
@@ -373,6 +361,57 @@ class TouchTest(DriverTest):
         self.pc.play(2500)
         self.pad.touch(line((800, 800), (1800, 800), 50))
         self.assertGreater(travel(self.pc.play(1000))[0], 900 * GAIN)
+
+
+class GrabTest(DriverTest):
+    """Tap, and the second touch drags."""
+
+    def test_tap_and_drag(self):
+        """The second tap comes while the first is still held back (TapHoldMs), so
+        Windows sees one long press and no click before it.
+        """
+        for lift in (True, False):
+            with self.subTest(lift=lift):
+                self.pad.touch([MIDDLE] * 8, lift=lift)
+                self.pad.touch(line(MIDDLE, (2400, 1100), 40), start_ms=215, lift=lift)
+                packets = self.pc.play(2000)
+                self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
+                self.assertGreater(travel(packets)[0], 700 * GAIN)
+
+    def grab(self, still, end, start_ms=215):
+        """Tap, second touch that waits and then moves: where each button change lands."""
+        self.pad.touch([MIDDLE] * 8)
+        self.pad.touch([MIDDLE] * still + line(MIDDLE, end, 60), start_ms=start_ms)
+        packets = self.pc.play(3000)
+        self.pc.play(1000)
+        return [(packet[3], travel(packets[:i + 1]))
+                for i, packet in enumerate(packets) if packet[3]]
+
+    def test_grab_presses_where_the_pointer_was(self):
+        """And not 3.5 mm further on, outside the title bar. In any direction."""
+        for x, y in ((0, 600), (0, -600), (600, 0), (-600, 0)):
+            with self.subTest(x=x, y=y):
+                down, release = self.grab(0, (MIDDLE[0] + x, MIDDLE[1] + y))
+                self.assertEqual(down, (LEFT_DOWN, (0, 0)))
+                self.assertEqual(release[0], LEFT_UP)
+                self.assertAlmostEqual(release[1][0], x * GAIN, delta=3)
+                self.assertAlmostEqual(release[1][1], y * GAIN, delta=3)
+
+    def test_grab_after_holding_still(self):
+        """A pause before moving, or moving slowly, is a grab all the same."""
+        for still, distance in ((60, 600), (100, 600), (0, 90)):
+            with self.subTest(still=still, distance=distance):
+                down, release = self.grab(still, (MIDDLE[0], MIDDLE[1] + distance))
+                self.assertEqual(down, (LEFT_DOWN, (0, 0)))
+                self.assertEqual(release[0], LEFT_UP)
+                self.assertGreater(release[1][1], distance * GAIN / 5)
+
+    def test_late_grab_is_not_a_double_click(self):
+        """The first click has gone out: the press is out of the box, but close."""
+        *click, down, release = self.grab(0, (MIDDLE[0], MIDDLE[1] + 600), start_ms=400)
+        self.assertEqual(click, [(LEFT_DOWN, (0, 0)), (LEFT_UP, (0, 0))])
+        self.assertEqual(down, (LEFT_DOWN, (0, 6)))
+        self.assertAlmostEqual(release[1][1], 600 * GAIN, delta=3)
 
 
 class PointerTest(DriverTest):

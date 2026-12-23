@@ -9,7 +9,7 @@ units.
 |---|---|---|---|
 | Final report missing | contact released by its own state machine | lifted after 120 ms of silence, dated at the last report | **taken in v67** |
 | Right button zone | position of the contact kept until it lifts | position in the report itself; with two fingers, the lower one | **taken in v67** |
-| Grab window | 450 ms | 450 ms | same |
+| Holding still grabs after | 450 ms | 450 ms | same, since v72 |
 | Pointer gain | 1.0, left to Windows | 0.5 | profile |
 | Smoothing | none | 10 % | profile |
 | Scroll direction | classic | natural | profile |
