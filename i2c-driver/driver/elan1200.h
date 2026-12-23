@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v73"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v74"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -149,12 +149,11 @@ typedef struct _ELAN1200_DEVICE
     ULONG               TopGuard;           /* percent of the height to distrust */
     ULONG               RightZone;          /* percent; 100 disables */
     ULONG               ButtonBand;         /* bottom strip that holds the buttons */
-    ULONG               TapHoldMs;          /* 0 sends the click at once */
+    ULONG               TapHoldMs;          /* the button stays down for the next touch */
     ULONG               TapMinMs;           /* a brush is shorter than this */
     ULONG               TapMaxMs;
     ULONG               TapMaxMove;         /* pad units, about 31 per millimetre */
-    ULONG               DoubleTapMs;        /* a second touch this soon after a tap */
-    ULONG               DoubleTapArea;      /* and this close to it may drag */
+    ULONG               DoubleTapArea;      /* the next touch is this close to a tap */
     ULONG               DragWindowMs;       /* a second tap that stays down this long grabs */
     ULONG               DragStartMove;      /* and so does one that moves this far */
     ULONG               InertiaOn;
@@ -213,15 +212,14 @@ typedef struct _ELAN1200_DEVICE
     /* tap and drag: the second quick tap leaves the button held until the
      * finger lifts again
      */
-    ULONG               LastTapMs;
     LONG                LastTapX;
     LONG                LastTapY;
     BOOLEAN             Dragging;
     BOOLEAN             DragFingerSeen;
     LONG                DragTravel;         /* how far the grab has travelled */
-    BOOLEAN             PendingTap;         /* click held back, see TapHoldMs */
-    ULONG               PendingTapMs;
-    BOOLEAN             DragCandidate;      /* second tap, decision pending */
+    BOOLEAN             TapDown;            /* the button of a tap, still down */
+    ULONG               TapDownMs;
+    BOOLEAN             DragCandidate;      /* a touch that found it down */
     LONG                TouchDownX;         /* where the touch landed */
     LONG                TouchDownY;
     BOOLEAN             TapOnlyOne;         /* no second finger during the tap */

@@ -364,12 +364,10 @@ class TouchTest(DriverTest):
 
 
 class GrabTest(DriverTest):
-    """Tap, and the second touch drags."""
+    """Taps in a row, and a touch that drags after them."""
 
     def test_tap_and_drag(self):
-        """The second tap comes while the first is still held back (TapHoldMs), so
-        Windows sees one long press and no click before it.
-        """
+        """The second touch finds the button of the tap still down: one long press."""
         for lift in (True, False):
             with self.subTest(lift=lift):
                 self.pad.touch([MIDDLE] * 8, lift=lift)
@@ -429,12 +427,64 @@ class GrabTest(DriverTest):
         self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP] * 2)
         self.assertEqual(travel(packets), (0, 0))
 
-    def test_late_grab_is_not_a_double_click(self):
-        """The first click has gone out: the press is out of the box, but close."""
-        *click, down, release = self.grab(0, (MIDDLE[0], MIDDLE[1] + 600), start_ms=300)
-        self.assertEqual(click, [(LEFT_DOWN, (0, 0)), (LEFT_UP, (0, 0))])
-        self.assertEqual(down, (LEFT_DOWN, (0, 6)))
-        self.assertAlmostEqual(release[1][1], 600 * GAIN, delta=3)
+    def taps(self, count, then=(), size=(28, 53)):
+        """Taps of 80 ms every 200, a last touch, and what comes out of it all."""
+        for i in range(count):
+            self.pad.touch([MIDDLE] * 8, start_ms=200 * i)
+        if then:
+            self.pad.touch(then, start_ms=200 * count, size=size)
+        packets = self.pc.play(200 * count + 10 * len(then) + 1500)
+        self.pc.play(1000)
+        return packets
+
+    def test_any_number_of_taps(self):
+        """Each one is a click in the same place, and well within a double click."""
+        for count in range(1, 6):
+            with self.subTest(count=count):
+                packets = self.taps(count)
+                self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP] * count)
+                self.assertEqual(travel(packets), (0, 0))
+                presses = [packet[0] for packet in packets if packet[3] == LEFT_DOWN]
+                for one, two in zip(presses, presses[1:]):
+                    self.assertLess(two - one, 300_000)
+
+    def test_drag_after_several_taps(self):
+        """The last press is the drag: two taps select by words, three by paragraphs."""
+        for count in (1, 2, 3):
+            for still in (0, 60):
+                with self.subTest(count=count, still=still):
+                    packets = self.taps(count, [MIDDLE] * still + line(MIDDLE, (2200, 1100), 60))
+                    self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP] * count)
+                    last = max(i for i, packet in enumerate(packets) if packet[3] == LEFT_DOWN)
+                    self.assertEqual(travel(packets[:last + 1]), (0, 0))
+                    self.assertAlmostEqual(travel(packets[last:-1])[0], 600 * GAIN, delta=3)
+
+    def test_the_button_never_stays_down(self):
+        """Whatever the touch after a tap turns into, somebody lets go."""
+        rest = [MIDDLE] * 100
+        for name, then, size in (("palm", rest, (60, 140)),
+                                 ("top band", line(MIDDLE, (1600, 100), 100), (28, 53)),
+                                 ("too far", line((2400, 1100), (2500, 1100), 100), (28, 53))):
+            with self.subTest(name=name):
+                self.assertEqual(buttons(self.taps(1, then, size)), [LEFT_DOWN, LEFT_UP])
+        self.pad.touch([MIDDLE] * 8)            # a finger that flattens into a palm
+        self.pad.touch([MIDDLE] * 5, start_ms=200, lift=False)
+        self.pad.touch([MIDDLE] * 100, start_ms=250, size=(60, 140))
+        packets = self.pc.play(1000)
+        self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
+        self.pc.play(2500)
+        self.pad.touch([MIDDLE] * 8)
+        for contact, x in enumerate((1500, 1700)):
+            self.pad.touch([(x, 1100)] * 60, contact, 200 + 50 * contact, contacts=2)
+        self.assertEqual(buttons(self.pc.play(2000)), [LEFT_DOWN, LEFT_UP])
+
+    def test_sleep_in_the_middle_of_a_tap(self):
+        """The pad goes away with the button of a tap down."""
+        self.pad.touch([MIDDLE] * 8)
+        first = len(self.pc.mouse)
+        self.pc.play(150)
+        self.pc.sleep()
+        self.assertEqual(buttons(self.pc.mouse[first:]), [LEFT_DOWN, LEFT_UP])
 
 
 class PointerTest(DriverTest):

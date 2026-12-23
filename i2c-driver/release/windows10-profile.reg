@@ -16,11 +16,9 @@ REGEDIT4
 ; palm: 250 ms instead of 1200. Comes back sooner, and lets more palms through
 "PalmHoldMs"=dword:000000fa
 
-; taps: 500 ms, double tap 500 ms and 5 mm, hold 96 ms
+; taps: up to 500 ms long and 5 mm apart
 "TapMaxMs"=dword:000001f4
-"DoubleTapMs"=dword:000001f4
 "DoubleTapArea"=dword:0000009b
-"TapHoldMs"=dword:00000060
 
 ; drag from 1.5 mm. At that distance a soft click may end up as a drag
 "DragStartMove"=dword:00000032

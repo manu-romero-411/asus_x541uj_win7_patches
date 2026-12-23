@@ -14,7 +14,6 @@
 #define ELAN_CONTACT_STALE_MS   120     /* no frame for this long = finger gone */
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
 #define ELAN_GRAB_SLIDE         31      /* a tap that slides 1 mm starts no drag */
-#define ELAN_GRAB_ASIDE         6       /* pixels, out of the double click box (4) */
 #define ELAN_TREMOR             2       /* pad units a resting finger moves */
 
 /* The class service wants DISPATCH_LEVEL. */
@@ -117,6 +116,41 @@ ElanContactLive(
     return (ULONG)(Now - Device->ContactsMs[Index]) < ELAN_CONTACT_STALE_MS;
 }
 
+/* A tap presses the button when the finger lifts and lets go TapHoldMs later. A
+ * touch that lands in between finds the button still down, and that is all it
+ * takes for any number of taps:
+ *
+ *     lifts quickly       let go and press again: double click, triple...
+ *     moves, or stays     the press it found becomes a drag: by letters after
+ *                         one tap, by words after two, by paragraphs after three
+ *
+ * v74: up to v73 the click was sent whole and late, a drag pressed again, and the
+ * count stopped at two.
+ */
+static VOID
+ElanPressTap(
+    _Inout_ PELAN1200_DEVICE Device,
+    ULONG Now
+    )
+{
+    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
+    Device->TapDown = TRUE;
+    Device->TapDownMs = Now;
+}
+
+static VOID
+ElanReleaseTap(
+    _Inout_ PELAN1200_DEVICE Device
+    )
+{
+    Device->DragCandidate = FALSE;
+    if (Device->TapDown)
+    {
+        Device->TapDown = FALSE;
+        ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
+    }
+}
+
 /* The pointer stays where it is, whatever was still on its way to it. */
 static VOID
 ElanForgetMotion(
@@ -213,9 +247,7 @@ ElanHandleButtons(
         Device->ExtraIgnored = FALSE;   /* one presses, the others point */
         Device->InertiaNotches = 0;
         ElanForgetMotion(Device);
-        Device->LastTapMs = 0;
-        Device->PendingTap = FALSE;
-        Device->DragCandidate = FALSE;
+        ElanReleaseTap(Device);
         Device->FingerDown = FALSE;
         Device->ButtonUsed = TRUE;
 
@@ -329,40 +361,6 @@ ElanGiveUpToFirstFinger(
              Why, Device->PrimaryContact + 1);
 }
 
-static VOID
-ElanQueueClick(
-    _Inout_ PELAN1200_DEVICE Device
-    )
-{
-    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_DOWN, 0);
-    ElanQueueAction(Device, 0, 0, MOUSE_LEFT_BUTTON_UP, 0);
-}
-
-/* The click from a tap is held back for TapHoldMs. A tap that turns into a
- * grab must not reach Windows as a click: two of those in a row are a double
- * click, and a double click on a title bar maximises the window before the
- * drag has even started. With the click still in hand we can simply drop it.
- */
-static VOID
-ElanServicePendingTap(
-    _Inout_ PELAN1200_DEVICE Device,
-    _In_ ULONG Now
-    )
-{
-    if (!Device->PendingTap || Device->DragCandidate)
-    {
-        return;     /* v67: a second tap is down, it decides about both */
-    }
-    if (Device->TapHoldMs != 0 &&
-        (ULONG)(Now - Device->PendingTapMs) < Device->TapHoldMs)
-    {
-        return;
-    }
-
-    Device->PendingTap = FALSE;
-    ElanQueueClick(Device);
-}
-
 /* --- pointer --------------------------------------------------------------
  *
  * Every unit the finger moves ends up on the screen, whatever its speed:
@@ -469,16 +467,8 @@ ElanServicePointer(
     ElanInjectMouse(Device, x, y, 0, 0);
 }
 
-/* A second tap that moves or stays down: the button goes down and stays down.
- *
- * v72: it goes down where the pointer was left, which is on the thing to grab,
- * and what the finger has moved to get here comes after. Up to v71 it came
- * before, 3.5 mm or some 55 pixels, and the press missed a title bar whenever
- * the drag went up or down.
- *
- * If the click of the first tap is still in hand it is dropped, and Windows sees
- * a single press. If it has already gone out, a press in the same place would be
- * a double click and maximise the window: a few pixels aside, it is not.
+/* The touch after a tap moves or stays: the button that the tap left down is now
+ * its own, until it lifts.
  */
 static VOID
 ElanStartGrab(
@@ -487,40 +477,16 @@ ElanStartGrab(
     LONG DeltaY
     )
 {
-    LONG x = DeltaX * (LONG)Device->Sensitivity / 100;
-    LONG y = DeltaY * (LONG)Device->Sensitivity / 100;
-    LONG asideX = 0;
-    LONG asideY = 0;
-
-    if (!Device->PendingTap)
-    {
-        if ((x < 0 ? -x : x) >= (y < 0 ? -y : y))
-        {
-            asideX = x < 0 ? -ELAN_GRAB_ASIDE : ELAN_GRAB_ASIDE;
-        }
-        else
-        {
-            asideY = y < 0 ? -ELAN_GRAB_ASIDE : ELAN_GRAB_ASIDE;
-        }
-    }
-
-    DbgPrint("ELAN1200: grab after %lu ms, moved %ld,%ld units, first click %s\n",
-             ElanNowMs() - Device->TouchDownMs, DeltaX, DeltaY,
-             Device->PendingTap ? "dropped" : "already sent");
+    DbgPrint("ELAN1200: grab after %lu ms, moved %ld,%ld units\n",
+             ElanNowMs() - Device->TouchDownMs, DeltaX, DeltaY);
 
     Device->DragCandidate = FALSE;
-    Device->PendingTap = FALSE;
-    Device->LastTapMs = 0;
+    Device->TapDown = FALSE;
     Device->Dragging = TRUE;
     Device->DragFingerSeen = TRUE;
     Device->DragTravel = 0;
     Device->SlopHeld = FALSE;
-
-    ElanQueueAction(Device, asideX, asideY, MOUSE_LEFT_BUTTON_DOWN, 0);
-    if (x != asideX || y != asideY)
-    {
-        ElanQueueAction(Device, x - asideX, y - asideY, 0, 0);
-    }
+    ElanMovePointer(Device, DeltaX, DeltaY);
 }
 
 /* A flick of two fingers keeps the page moving for a moment, one notch at a
@@ -624,6 +590,7 @@ ElanHandleTouch(
             Device->PalmSeen = TRUE;
             Device->PalmMs = now;
             Device->PalmMove = 0;
+            ElanReleaseTap(Device);     /* nobody will look at this touch again */
             DbgPrint("ELAN1200: contact of %lu by %lu, too big to be a finger,"
                      " ignored until it lifts\n",
                      Device->ContactWidth, Device->ContactHeight);
@@ -770,8 +737,7 @@ ElanHandleTouch(
         Device->TwoFinger = FALSE;
         Device->ScrollAccum = 0;
         Device->FingerDown = FALSE;
-        Device->DragCandidate = FALSE;
-        Device->PendingTap = FALSE;     /* this is a grab: the click is off */
+        ElanReleaseTap(Device);
 
         if (Device->Dragging && tip)
         {
@@ -834,16 +800,9 @@ ElanHandleTouch(
 
     if (both)
     {
-        if (Device->DragCandidate || Device->PendingTap)
-        {
-            DbgPrint("ELAN1200: two fingers now, candidate %s, tap held %s\n",
-                     Device->DragCandidate ? "dropped" : "none",
-                     Device->PendingTap ? "dropped" : "none");
-        }
         Device->FingerDown = FALSE;
         Device->TapOnlyOne = FALSE;
-        Device->DragCandidate = FALSE;
-        Device->PendingTap = FALSE;
+        ElanReleaseTap(Device);
 
         if (!Device->TwoFinger)
         {
@@ -968,26 +927,12 @@ ElanHandleTouch(
 
         if (Device->DragCandidate)
         {
-            /* The second tap lifted without moving: that is a double click,
-             * and the click held back from the first tap goes out first.
-             */
-            DbgPrint("ELAN1200: second tap lifted after %lu ms -> double click\n",
+            DbgPrint("ELAN1200: another tap, lifted after %lu ms\n",
                      now - Device->TouchDownMs);
-            Device->DragCandidate = FALSE;
-
-            /* v52: and the chain stops here. Leaving the time set made the
-             * very next tap a new grab candidate, so three quick clicks in
-             * the same place ended in a drag: the log 32 has one 88 ms after
-             * a double click.
-             */
-            Device->LastTapMs = 0;
-
-            if (Device->PendingTap)
-            {
-                Device->PendingTap = FALSE;
-                ElanQueueClick(Device);
-            }
-            ElanQueueClick(Device);
+            ElanReleaseTap(Device);
+            ElanPressTap(Device, now);
+            Device->LastTapX = X;
+            Device->LastTapY = Y;
             return;
         }
 
@@ -1028,8 +973,7 @@ ElanHandleTouch(
                     ElanInjectMouse(Device, -Device->TapAccX, -Device->TapAccY, 0, 0);
                 }
                 ElanForgetMotion(Device);
-                Device->PendingTap = TRUE;
-                Device->PendingTapMs = now;
+                ElanPressTap(Device, now);
 
                 /* v73: two short strokes in a row, to move the pointer a
                  * little, were a tap and a drag. Real taps hardly slide. Those
@@ -1037,13 +981,10 @@ ElanHandleTouch(
                  */
                 dx = X - Device->TouchDownX;
                 dy = Y - Device->TouchDownY;
-                Device->LastTapMs =
-                    (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) < ELAN_GRAB_SLIDE ? now : 0;
-                ElanServicePendingTap(Device, now);
-            }
-            else
-            {
-                Device->LastTapMs = 0;      /* that was a move, not a tap */
+                if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= ELAN_GRAB_SLIDE)
+                {
+                    ElanReleaseTap(Device);
+                }
             }
         }
         return;
@@ -1063,6 +1004,7 @@ ElanHandleTouch(
      */
     if (Device->TopGuard != 0 &&
         !Device->FingerDown &&
+        !Device->DragCandidate &&
         !Device->TopIgnored &&
         !liveOther &&
         (ULONG)((Y * 100) / ELAN_PAD_HEIGHT) < Device->TopGuard)
@@ -1092,9 +1034,8 @@ ElanHandleTouch(
         }
         else if (held >= Device->DragWindowMs)
         {
-            /* v72: a finger that stays down is holding, not clicking. This was
-             * a double click, and whoever took a moment to move, or moved
-             * slowly, never got a grab. What it drifted meanwhile is dropped.
+            /* v72: a finger that stays down is holding, not clicking. What it
+             * drifted meanwhile is dropped.
              */
             ElanStartGrab(Device, 0, 0);
         }
@@ -1103,34 +1044,25 @@ ElanHandleTouch(
 
     if (!Device->FingerDown)
     {
-        /* A tap is still in hand: this contact may be the start of a grab, so
-         * nothing is sent until it moves or stays still long enough.
+        /* The button of a tap is still down: this may be the next tap or a drag,
+         * and nothing moves until it is clear which.
          */
         dx = X - Device->LastTapX;
         dy = Y - Device->LastTapY;
 
-        if (Device->LastTapMs != 0 &&
-            (now - Device->LastTapMs) < Device->DoubleTapMs &&
+        if (Device->TapDown &&
             (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) <= (LONG)Device->DoubleTapArea)
         {
             Device->DragCandidate = TRUE;
             Device->TouchDownMs = now;
             Device->TouchDownX = X;
             Device->TouchDownY = Y;
-            DbgPrint("ELAN1200: second tap after %lu ms, %ld units away, waiting\n",
-                     now - Device->LastTapMs,
-                     (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy));
             return;
         }
 
+        ElanReleaseTap(Device);         /* before this touch moves the pointer */
         Device->InertiaNotches = 0;     /* a finger on the pad stops the coast */
         ElanForgetMotion(Device);
-
-        if (Device->PendingTap)
-        {
-            Device->PendingTap = FALSE;     /* before this touch moves the pointer */
-            ElanQueueClick(Device);
-        }
 
         Device->FingerDown = TRUE;
         Device->TouchDownMs = now;
@@ -1207,7 +1139,11 @@ ElanTouchTick(
 
     ElanLiftSilentContacts(Device, now);
     ElanServicePointer(Device, 100 - (LONG)Device->Smooth);
-    ElanServicePendingTap(Device, now);
+    if (Device->TapDown && !Device->DragCandidate &&
+        (ULONG)(now - Device->TapDownMs) >= Device->TapHoldMs)
+    {
+        ElanReleaseTap(Device);
+    }
     ElanServiceInertia(Device);
     ElanFlushOneAction(Device);
 }
@@ -1222,7 +1158,7 @@ ElanTouchReset(
 {
     KIRQL irql;
 
-    if (Device->Dragging || Device->HeldButtons != 0)
+    if (Device->TapDown || Device->Dragging || Device->HeldButtons != 0)
     {
         KeRaiseIrql(DISPATCH_LEVEL, &irql);
         ElanInjectMouse(Device, 0, 0,

@@ -90,7 +90,7 @@ class SettingsTest(unittest.TestCase):
                             (ROOT / "driver" / "settings.c").read_text(encoding="utf-8"))
         script = re.findall(r"\('(\w+)',\s*(\d+),\s*(\d+),\s*(\d+), '",
                             (ROOT / "release" / "elan1200.ps1").read_text(encoding="ascii"))
-        self.assertEqual(len(driver), 21)
+        self.assertEqual(len(driver), 20)
         self.assertEqual(driver, script)
 
 

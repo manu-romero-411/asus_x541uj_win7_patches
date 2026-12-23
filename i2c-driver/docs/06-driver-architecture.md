@@ -95,21 +95,20 @@ than half a pad away, palm size) come back when the finger that pressed has lift
 
 ## Tap and drag
 
-The click of a tap waits `TapHoldMs`, 150 ms, in case a second touch turns it into a grab.
-A second touch can do that if it lands within 250 ms and 5 mm of a tap that did not slide
-1 mm. Any other touch just moves the pointer, or is a tap of its own. Up to v72 the limits
-were 600 ms and 1 cm, and clicking something and moving on dragged it.
+A tap presses the button as soon as the finger lifts, and lets go `TapHoldMs` later, 200
+ms. What a touch does if it lands in that time, within 5 mm of the tap:
 
-A touch within the limits is one of three things:
-
-| The second touch | Windows gets |
+| The next touch | Windows gets |
 |---|---|
-| lifts before 450 ms and 3.5 mm | a double click |
-| moves 3.5 mm | the button down where the pointer was, and then the movement |
-| stays down 450 ms | the button down where the pointer was |
+| lifts before 450 ms and 3.5 mm | the button up, and down again: one more click in the same place |
+| moves 3.5 mm, or stays down 450 ms | nothing: the button is already down, and now it is a drag |
 
-If the second touch came later than those 150 ms the first click is already out, and the
-button goes down 6 pixels aside so that the two do not make a double click.
+Windows and its programs count the presses, so this is enough for triple clicks, and for a
+drag that selects by letters, words or paragraphs after one, two or three taps.
+
+Any other touch lets go of the button and moves the pointer. So does the one after a tap
+that slid 1 mm: two short strokes in a row are not a tap and a drag. Up to v72 the limits
+were 600 ms and 1 cm, and clicking something and moving on dragged it.
 
 ## Known limits
 

@@ -1,4 +1,4 @@
-ELAN1200 v73 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
+ELAN1200 v74 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
 =====================================================================
 
 Install
@@ -20,6 +20,17 @@ driver does not touch it again.
 Coming from v66 or earlier there is nothing to uninstall: INSTALL.bat removes the
 service, the task and elanown, and keeps the settings.
 
+Taps
+----
+    one, two, three taps                click, double click, triple click
+    one tap, and drag with the next     drags, or selects by letters
+    two taps, and drag with the next    selects by words
+    three taps, and drag with the next  selects by paragraphs, where there is such a thing
+
+The next touch has to come within 200 ms and 5 mm. If that is too fast, raise "Tap:
+wait for the next touch" in CONFIGURE.bat. Links and buttons answer when that time is
+over, so the price is a slower click.
+
 The other files
 ---------------
     CONFIGURE.bat           speed, scrolling, zones, taps, palm. Applies by itself
@@ -37,12 +48,12 @@ DebugView as administrator with Capture Kernel, and disable and enable the devic
 A good start prints this, in this order:
 
     ELAN1200: mouclass connected
-    ELAN1200: ***** ELAN1200 v73 *****, BAR0 0x...
+    ELAN1200: ***** ELAN1200 v74 *****, BAR0 0x...
     ELAN1200: controller up after 0 ms
     ELAN1200: SET_POWER(on) -> 0x00000000
     ELAN1200: pad 04f3:3045 -> 0x00000000
     ELAN1200: feature 0x03 is 05 00 03 03 00 -> 0x00000000
-    ELAN1200: v73: touchpad running after 1 attempt(s)
+    ELAN1200: v74: touchpad running after 1 attempt(s)
 
 And coming back from sleep, the same from "controller up" on, preceded by:
 

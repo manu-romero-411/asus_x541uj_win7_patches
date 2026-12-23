@@ -37,11 +37,10 @@ static const ELAN_SETTING g_Settings[] =
     SETTING(L"TopGuard",      TopGuard,        15,   0,   60),  /* percent */
     SETTING(L"RightZone",     RightZone,       50,  40,  100),  /* percent */
     SETTING(L"ButtonBand",    ButtonBand,      85,  50,  100),  /* percent */
-    SETTING(L"TapHoldMs",     TapHoldMs,      150,   0,  400),
+    SETTING(L"TapHoldMs",     TapHoldMs,      200,   0,  400),
     SETTING(L"TapMinMs",      TapMinMs,        45,   0,  200),
     SETTING(L"TapMaxMs",      TapMaxMs,       320,  60, 1000),
     SETTING(L"TapMaxMove",    TapMaxMove,      55,   5,  300),
-    SETTING(L"DoubleTapMs",   DoubleTapMs,    250, 100, 1500),
     SETTING(L"DoubleTapArea", DoubleTapArea,  155,  20, 2000),
     SETTING(L"DragWindowMs",  DragWindowMs,   450, 100, 1500),
     SETTING(L"DragStartMove", DragStartMove,  110,  10,  600),
