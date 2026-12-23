@@ -14,7 +14,7 @@ units.
 | Smoothing | none | 10 % | profile |
 | Scroll direction | classic | natural | profile |
 | Tap, longest | 500 ms | 320 ms | profile |
-| Double tap | 500 ms, 5 mm | 600 ms, 9.7 mm | profile |
+| Second touch may drag within | 500 ms, 5 mm | 250 ms, 5 mm | profile |
 | Tap hold | 96 ms | 150 ms | profile |
 | Grab starts at | 1.5 mm | 3.5 mm | profile |
 | Palm delay | 175 ms | 1200 ms | profile (250 ms) |

@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v72"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v73"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -153,8 +153,8 @@ typedef struct _ELAN1200_DEVICE
     ULONG               TapMinMs;           /* a brush is shorter than this */
     ULONG               TapMaxMs;
     ULONG               TapMaxMove;         /* pad units, about 31 per millimetre */
-    ULONG               DoubleTapMs;        /* speed: how close in time */
-    ULONG               DoubleTapArea;      /* area: how close on the pad */
+    ULONG               DoubleTapMs;        /* a second touch this soon after a tap */
+    ULONG               DoubleTapArea;      /* and this close to it may drag */
     ULONG               DragWindowMs;       /* a second tap that stays down this long grabs */
     ULONG               DragStartMove;      /* and so does one that moves this far */
     ULONG               InertiaOn;
@@ -222,9 +222,8 @@ typedef struct _ELAN1200_DEVICE
     BOOLEAN             PendingTap;         /* click held back, see TapHoldMs */
     ULONG               PendingTapMs;
     BOOLEAN             DragCandidate;      /* second tap, decision pending */
-    ULONG               CandidateMs;
-    LONG                CandidateX;
-    LONG                CandidateY;
+    LONG                TouchDownX;         /* where the touch landed */
+    LONG                TouchDownY;
     BOOLEAN             TapOnlyOne;         /* no second finger during the tap */
     LONG                TapAccX;            /* pointer travel during a tap */
     LONG                TapAccY;

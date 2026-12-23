@@ -13,6 +13,7 @@
 #define ELAN_SCROLL_NOTCH       60      /* pad units per wheel notch */
 #define ELAN_CONTACT_STALE_MS   120     /* no frame for this long = finger gone */
 #define ELAN_TAP_SETTLE_MS      200     /* no tap right after a wheel notch */
+#define ELAN_GRAB_SLIDE         31      /* a tap that slides 1 mm starts no drag */
 #define ELAN_GRAB_ASIDE         6       /* pixels, out of the double click box (4) */
 #define ELAN_TREMOR             2       /* pad units a resting finger moves */
 
@@ -504,7 +505,7 @@ ElanStartGrab(
     }
 
     DbgPrint("ELAN1200: grab after %lu ms, moved %ld,%ld units, first click %s\n",
-             ElanNowMs() - Device->CandidateMs, DeltaX, DeltaY,
+             ElanNowMs() - Device->TouchDownMs, DeltaX, DeltaY,
              Device->PendingTap ? "dropped" : "already sent");
 
     Device->DragCandidate = FALSE;
@@ -971,7 +972,7 @@ ElanHandleTouch(
              * and the click held back from the first tap goes out first.
              */
             DbgPrint("ELAN1200: second tap lifted after %lu ms -> double click\n",
-                     now - Device->CandidateMs);
+                     now - Device->TouchDownMs);
             Device->DragCandidate = FALSE;
 
             /* v52: and the chain stops here. Leaving the time set made the
@@ -1029,7 +1030,15 @@ ElanHandleTouch(
                 ElanForgetMotion(Device);
                 Device->PendingTap = TRUE;
                 Device->PendingTapMs = now;
-                Device->LastTapMs = now;
+
+                /* v73: two short strokes in a row, to move the pointer a
+                 * little, were a tap and a drag. Real taps hardly slide. Those
+                 * that do still click, but the next touch only moves.
+                 */
+                dx = X - Device->TouchDownX;
+                dy = Y - Device->TouchDownY;
+                Device->LastTapMs =
+                    (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) < ELAN_GRAB_SLIDE ? now : 0;
                 ElanServicePendingTap(Device, now);
             }
             else
@@ -1072,10 +1081,10 @@ ElanHandleTouch(
     /* --- a second tap, and the decision waits on what the finger does ---- */
     if (Device->DragCandidate)
     {
-        ULONG held = now - Device->CandidateMs;
+        ULONG held = now - Device->TouchDownMs;
 
-        dx = X - Device->CandidateX;
-        dy = Y - Device->CandidateY;
+        dx = X - Device->TouchDownX;
+        dy = Y - Device->TouchDownY;
 
         if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= (LONG)Device->DragStartMove)
         {
@@ -1105,9 +1114,9 @@ ElanHandleTouch(
             (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) <= (LONG)Device->DoubleTapArea)
         {
             Device->DragCandidate = TRUE;
-            Device->CandidateMs = now;
-            Device->CandidateX = X;
-            Device->CandidateY = Y;
+            Device->TouchDownMs = now;
+            Device->TouchDownX = X;
+            Device->TouchDownY = Y;
             DbgPrint("ELAN1200: second tap after %lu ms, %ld units away, waiting\n",
                      now - Device->LastTapMs,
                      (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy));
@@ -1117,8 +1126,16 @@ ElanHandleTouch(
         Device->InertiaNotches = 0;     /* a finger on the pad stops the coast */
         ElanForgetMotion(Device);
 
+        if (Device->PendingTap)
+        {
+            Device->PendingTap = FALSE;     /* before this touch moves the pointer */
+            ElanQueueClick(Device);
+        }
+
         Device->FingerDown = TRUE;
         Device->TouchDownMs = now;
+        Device->TouchDownX = X;
+        Device->TouchDownY = Y;
         Device->TouchMoved = 0;
         Device->TapOnlyOne = (BOOLEAN)!Device->ButtonUsed;
         return;

@@ -406,9 +406,32 @@ class GrabTest(DriverTest):
                 self.assertEqual(release[0], LEFT_UP)
                 self.assertGreater(release[1][1], distance * GAIN / 5)
 
+    def test_moving_on_after_a_tap_is_not_a_drag(self):
+        """Too late, too far, or after a short stroke: one click, and the pointer moves."""
+        for slide, gap, back in ((0, 300, 0), (0, 120, 200), (40, 120, 90)):
+            with self.subTest(slide=slide, gap=gap, back=back):
+                end = MIDDLE[0] + slide
+                self.pad.touch(line(MIDDLE, (end, MIDDLE[1]), 12))
+                self.pad.touch(line((end - back, 1100), (end - back + 600, 1100), 60),
+                               start_ms=120 + gap)
+                packets = self.pc.play(3000)
+                self.pc.play(1000)
+                self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
+                press, release = (i for i, packet in enumerate(packets) if packet[3])
+                self.assertLessEqual(travel(packets[press:release + 1])[0], 12)
+                self.assertAlmostEqual(travel(packets)[0], 600 * GAIN, delta=6)
+
+    def test_slow_double_tap(self):
+        """Past the time to drag, two taps are two clicks in the same place."""
+        self.pad.touch([MIDDLE] * 8)
+        self.pad.touch([MIDDLE] * 8, start_ms=430)
+        packets = self.pc.play(1500)
+        self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP] * 2)
+        self.assertEqual(travel(packets), (0, 0))
+
     def test_late_grab_is_not_a_double_click(self):
         """The first click has gone out: the press is out of the box, but close."""
-        *click, down, release = self.grab(0, (MIDDLE[0], MIDDLE[1] + 600), start_ms=400)
+        *click, down, release = self.grab(0, (MIDDLE[0], MIDDLE[1] + 600), start_ms=300)
         self.assertEqual(click, [(LEFT_DOWN, (0, 0)), (LEFT_UP, (0, 0))])
         self.assertEqual(down, (LEFT_DOWN, (0, 6)))
         self.assertAlmostEqual(release[1][1], 600 * GAIN, delta=3)
