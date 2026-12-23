@@ -1,61 +1,59 @@
 ; elan1200.inf -- ELAN1200 I2C-HID touchpad, Windows 7 x64
 ;
-; M0b: the driver installs on the LPSS I2C controller itself, not on the ACPI
-; touchpad node. Reason: on Windows 7 nothing enumerates the ACPI children of
-; the controller (that job belongs to the Intel Serial IO driver, which does
-; not exist for this chip), so ACPI\ELAN1200 is never created and there is
-; nothing to bind to. Owning the controller also removes the dependency on
-; Intel's Win7 driver, which exposes no public I2C interface anyway.
+; The driver installs on the LPSS I2C controller the pad hangs from (00:15.1),
+; because Windows 7 never enumerates the ACPI node of the pad itself. The class
+; is Mouse on purpose: mouclass.sys is an upper filter of every device of that
+; class, and it is both the way into the pointer and the power policy owner that
+; brings the controller back to D0 after a sleep.
 ;
-; The driver probes for the touchpad on 0x15 / 0x2C and, when it finds it,
-; talks HID-over-I2C directly. The controllers are 00:15.0 (9D60, usually
-; empty) and 00:15.1 (9D61, the one with the pad).
+; The hardware id carries the subsystem of the ASUS X541UJ / F541UJ, so this
+; package does not offer itself on other laptops with the same chipset.
 
 [Version]
 Signature="$WINDOWS NT$"
-Class=System
-ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Class=Mouse
+ClassGuid={4D36E96F-E325-11CE-BFC1-08002BE10318}
 Provider=%PROVIDER%
-DriverVer=12/22/2026,0.0.2.0
-; No catalog: the Linux cross-build path has no inf2cat, so elan1200.sys
-; carries its own embedded Authenticode signature.
-;CatalogFile=elan1200.cat
+DriverVer=12/23/2026,1.0.0.67
 
 [DestinationDirs]
-DefaultDestDir = 12
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DISK%
+
+[SourceDisksFiles]
+elan1200.sys=1
 
 [Manufacturer]
 %PROVIDER%=ElanMfg,NTamd64.6.1
 
 [ElanMfg.NTamd64.6.1]
-; I2C1 (00:15.1) hosts the ELAN1200; I2C0 is claimed too so the driver can
-; report "nobody answers here" instead of leaving an unknown device behind.
-%ELAN1200.Desc%=Elan1200_Install, PCI\VEN_8086&DEV_9D61
-%ELAN1200.Desc%=Elan1200_Install, PCI\VEN_8086&DEV_9D60
+%DEVICE%=Elan1200_Install,PCI\VEN_8086&DEV_9D61&SUBSYS_18D01043
 
 [Elan1200_Install.NT]
-CopyFiles=Elan1200_CopyFiles
+CopyFiles=Elan1200_Files
 
-[Elan1200_Install.NT.hw]
-AddReg=Elan1200_Hw
-
-[Elan1200_Install.NT.Services]
-AddService=elan1200,%SPSVCINST_ASSOCSERVICE%,Elan1200_Service
-
-[Elan1200_CopyFiles]
+[Elan1200_Files]
 elan1200.sys
 
-[Elan1200_Hw]
-; reserved for configuration values (e.g. force polling)
+; 0x00000002 is SPSVCINST_ASSOCSERVICE: "this service is the function driver".
+; It is written as a number because %SPSVCINST_ASSOCSERVICE% only means
+; something when [Strings] defines it. The INFs up to v66 did not, so SetupAPI
+; saw a device without a function driver and refused to install them.
+[Elan1200_Install.NT.Services]
+AddService=elan1200,0x00000002,Elan1200_Service
 
 [Elan1200_Service]
-DisplayName=%ELAN1200.SvcDesc%
+DisplayName=%SERVICE%
 ServiceType=1
 StartType=3
 ErrorControl=1
 ServiceBinary=%12%\elan1200.sys
+LoadOrderGroup=Pointer Port
 
 [Strings]
 PROVIDER="ASUS X541UJ Windows 7 patches"
-ELAN1200.Desc="ELAN1200 touchpad - LPSS I2C controller (experimental)"
-ELAN1200.SvcDesc="ELAN1200 I2C-HID Touchpad Driver"
+DISK="ELAN1200 driver disk"
+DEVICE="ELAN1200 I2C touchpad"
+SERVICE="ELAN1200 I2C touchpad"

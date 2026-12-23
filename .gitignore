@@ -1,7 +1,6 @@
 *.o
 *.obj
 *.sys
-!i2c-driver/release/*.sys
 *.pdb
 *.ilk
 *.exe
