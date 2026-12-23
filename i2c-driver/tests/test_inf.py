@@ -1,4 +1,5 @@
-"""elan1200.inf, checked for the mistakes that kept v41 to v66 from installing.
+"""elan1200.inf, checked for the mistakes that kept v41 to v66 from installing,
+and the settings, which live in two places.
 
 SetupAPI says very little about a broken INF, and the one it said ("missing a
 necessary entry") was an undefined %token% in AddService.
@@ -8,7 +9,8 @@ import re
 import unittest
 from pathlib import Path
 
-INF = Path(__file__).parent.parent / "driver" / "elan1200.inf"
+ROOT = Path(__file__).parent.parent
+INF = ROOT / "driver" / "elan1200.inf"
 
 
 def parse(text):
@@ -61,6 +63,19 @@ class InfTest(unittest.TestCase):
         """8086:9D61 alone would match half the laptops of 2016."""
         [(_, value)] = self.inf["elanmfg.ntamd64.6.1"]
         self.assertTrue(value.endswith("SUBSYS_18D01043"))
+
+
+class SettingsTest(unittest.TestCase):
+    """The defaults are written twice: in the driver and in CONFIGURE.bat."""
+
+    def test_both_tables_agree(self):
+        """Same names, defaults and ranges, in the same order."""
+        driver = re.findall(r'SETTING\(L"(\w+)",\s*\w+,\s*(\d+),\s*(\d+),\s*(\d+)\)',
+                            (ROOT / "driver" / "settings.c").read_text(encoding="utf-8"))
+        script = re.findall(r"\('(\w+)',\s*(\d+),\s*(\d+),\s*(\d+), '",
+                            (ROOT / "release" / "elan1200.ps1").read_text(encoding="ascii"))
+        self.assertEqual(len(driver), 21)
+        self.assertEqual(driver, script)
 
 
 if __name__ == "__main__":

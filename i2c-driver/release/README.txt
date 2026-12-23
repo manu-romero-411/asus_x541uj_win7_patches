@@ -1,4 +1,4 @@
-ELAN1200 v69 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
+ELAN1200 v70 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
 =====================================================================
 
 Install
@@ -11,6 +11,11 @@ That is all. There is no service to start and no scheduled task: the touchpad is
 one more mouse in Device Manager, and Windows starts it, suspends it and wakes it
 with the computer.
 
+The first install also turns off "Enhance pointer precision", because the driver
+is tuned without it. It is a setting of your Windows user, so it affects any other
+mouse too. To turn it back on: Control Panel, Mouse, Pointer Options. Updating the
+driver does not touch it again.
+
 Coming from v66 or earlier there is nothing to uninstall: INSTALL.bat removes the
 service, the task and elanown, and keeps the settings.
 
@@ -19,7 +24,7 @@ The other files
     CONFIGURE.bat           speed, scrolling, zones, taps, palm. Applies by itself
     windows10-profile.reg   the values of the original driver, to compare
     STATUS.bat              what Windows thinks of the device
-    UNINSTALL.bat           removes everything except test mode
+    UNINSTALL.bat           removes everything except test mode and the setting above
     INSTALL.bat diag        (from a console) the build that writes a log
 
 If it does not work
@@ -31,12 +36,12 @@ DebugView as administrator with Capture Kernel, and disable and enable the devic
 A good start prints this, in this order:
 
     ELAN1200: mouclass connected
-    ELAN1200: ***** ELAN1200 v69 *****, BAR0 0x...
+    ELAN1200: ***** ELAN1200 v70 *****, BAR0 0x...
     ELAN1200: controller up after 0 ms
     ELAN1200: SET_POWER(on) -> 0x00000000
     ELAN1200: pad 04f3:3045 -> 0x00000000
     ELAN1200: feature 0x03 is 05 00 03 03 00 -> 0x00000000
-    ELAN1200: v69: touchpad running after 1 attempt(s)
+    ELAN1200: v70: touchpad running after 1 attempt(s)
 
 And coming back from sleep, the same from "controller up" on, preceded by:
 

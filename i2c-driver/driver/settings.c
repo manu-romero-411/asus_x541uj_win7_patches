@@ -26,9 +26,9 @@ typedef struct _ELAN_SETTING
 /* The pad is 3200 units across, about 103 mm: 31 units are a millimetre. */
 static const ELAN_SETTING g_Settings[] =
 {
-    SETTING(L"Sensitivity",   Sensitivity,     65,   5,  400),  /* percent */
+    SETTING(L"Sensitivity",   Sensitivity,     50,   5,  400),  /* percent */
     SETTING(L"NaturalScroll", NaturalScroll,    1,   0,    1),
-    SETTING(L"Smooth",        Smooth,          40,   0,   90),  /* percent */
+    SETTING(L"Smooth",        Smooth,          10,   0,   90),  /* percent */
     SETTING(L"MaxStep",       MaxStep,        400,  20, 4000),
     SETTING(L"ButtonSlop",    ButtonSlop,      60,   0,  600),
     SETTING(L"PalmSize",      PalmSize,       110,   0,  300),  /* 0 = off */

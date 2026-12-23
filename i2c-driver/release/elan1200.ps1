@@ -14,14 +14,15 @@ $Service     = 'HKLM:\SYSTEM\CurrentControlSet\Services\elan1200'
 $Certificate = 'ELAN1200 Test Signing'
 $Here        = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# What Device Manager does for "Have Disk" and "Uninstall", and unlike pnputil it
-# says why it fails.
+# The first two are what Device Manager does for "Have Disk" and "Uninstall", and
+# unlike pnputil they say why they fail. The last one is the "Enhance pointer
+# precision" box of the mouse settings.
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-public static class Pnp
+public static class Native
 {
     [StructLayout(LayoutKind.Sequential)]
     struct DevInfo { public int Size; public Guid Class; public int Instance; public IntPtr Reserved; }
@@ -40,6 +41,9 @@ public static class Pnp
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool SetupDiOpenDeviceInfoW(
         IntPtr set, string instanceId, IntPtr parent, int flags, ref DevInfo device);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SystemParametersInfoW(int action, int size, int[] value, int flags);
 
     static void Check(bool ok)
     {
@@ -62,6 +66,11 @@ public static class Pnp
         Check(SetupDiOpenDeviceInfoW(set, instanceId, IntPtr.Zero, 0, ref device));
         Check(DiUninstallDevice(IntPtr.Zero, set, ref device, 0, out reboot));
         return reboot;
+    }
+
+    public static void DisablePointerAcceleration()
+    {
+        Check(SystemParametersInfoW(4, 0, new int[3], 3));
     }
 }
 '@
@@ -119,6 +128,7 @@ function Install-Touchpad {
     $folder = if ($Variant -eq 'diag') { Join-Path $Here 'diag' } else { $Here }
     # bcdedit answers in the language of Windows: Yes, Si...
     $testMode = (& bcdedit /enum '{current}' | Out-String) -match 'testsigning\s+(Yes|S)'
+    $update = (Get-Controller).Service -eq 'elan1200'
 
     Write-Host '1) Certificate and test mode'
     & certutil -addstore -f Root "$Here\elan1200.cer" | Out-Null
@@ -130,14 +140,21 @@ function Install-Touchpad {
 
     Write-Host '3) Driver (if Windows warns about the publisher, install anyway)'
     try {
-        $restart = [Pnp]::Install($HardwareId, "$folder\elan1200.inf")
+        $restart = [Native]::Install($HardwareId, "$folder\elan1200.inf")
     } catch {
         Write-Host "   NOT INSTALLED: $($_.Exception.InnerException.Message)"
         Write-Host '   The details are at the end of C:\Windows\INF\setupapi.dev.log'
         return
     }
 
-    Write-Host '4) Result'
+    # The driver is tuned without it. Only the first time, so that an update
+    # respects whoever turned it back on.
+    if (-not $update) {
+        Write-Host '4) Turning off "Enhance pointer precision", for every mouse of this user'
+        [Native]::DisablePointerAcceleration()
+    }
+
+    Write-Host 'Result'
     Show-Status
     if ($restart -or -not $testMode) {
         Write-Host ''
@@ -148,7 +165,7 @@ function Install-Touchpad {
 function Uninstall-Touchpad {
     $device = Get-Controller
     if ($device -and $device.Service -eq 'elan1200') {
-        [void][Pnp]::Uninstall($device.DeviceID)
+        [void][Native]::Uninstall($device.DeviceID)
     }
     Remove-OldVersion
     & sc.exe delete elan1200 | Out-Null
@@ -162,9 +179,9 @@ function Uninstall-Touchpad {
 
 # name, default, minimum, maximum, what it is. Same as settings.c.
 $Settings = @(
-    ('Sensitivity',    65,   5,  400, 'Pointer speed (%)'),
+    ('Sensitivity',    50,   5,  400, 'Pointer speed (%)'),
     ('NaturalScroll',   1,   0,    1, 'Natural scrolling'),
-    ('Smooth',         40,   0,   90, 'Pointer smoothing (%)'),
+    ('Smooth',         10,   0,   90, 'Pointer smoothing (%)'),
     ('MaxStep',       400,  20, 4000, 'Largest movement per report'),
     ('ButtonSlop',     60,   0,  600, 'Physical button: drift ignored'),
     ('PalmSize',      110,   0,  300, 'Palm: size (0 = off)'),

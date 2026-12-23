@@ -7,9 +7,9 @@ REGEDIT4
 
 [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\elan1200\Parameters]
 
-; the original leaves the speed alone: 100 = one pixel per unit
+; the original leaves the speed alone: 100 = one pixel per unit, not smoothed
 "Sensitivity"=dword:00000064
-"Smooth"=dword:00000019
+"Smooth"=dword:00000000
 ; and scrolls the opposite way to natural
 "NaturalScroll"=dword:00000000
 

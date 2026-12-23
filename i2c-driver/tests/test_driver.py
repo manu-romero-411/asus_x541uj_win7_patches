@@ -21,6 +21,7 @@ from winkernel import (CLOCK_TICK_US, D0, D3, IOCTL_MOUSE_ATTRIBUTES,
 LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, WHEEL = 0x01, 0x02, 0x04, 0x08, 0x400
 MIDDLE = (1600, 1100)
 CLASS_DEVICE = 0x11111000
+GAIN = 0.5      # pixels per pad unit, the default Sensitivity
 
 
 def build():
@@ -187,7 +188,7 @@ class SleepTest(DriverTest):
             self.pc.settle(1000)
             self.pad.touch(line((800, 800), (1800, 800), 50))
             dx, dy = travel(self.pc.play(1000))
-            self.assertGreater(dx, 500)
+            self.assertGreater(dx, 900 * GAIN)
             self.assertEqual(dy, 0)
         self.assertEqual(self.pc.hardware.reads_while_off, 0)
 
@@ -282,7 +283,7 @@ class TouchTest(DriverTest):
                 self.pad.touch(line(MIDDLE, (2400, 1100), 40), start_ms=215, lift=lift)
                 packets = self.pc.play(2000)
                 self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
-                self.assertGreater(travel(packets)[0], 400)
+                self.assertGreater(travel(packets)[0], 700 * GAIN)
 
     def test_two_finger_tap(self):
         """A right click."""
@@ -361,7 +362,7 @@ class TouchTest(DriverTest):
         self.pc.play(2500)
         self.pad.touch(line((800, 800), (1800, 800), 50))
         before = travel(self.pc.play(1000))[0]
-        self.pc.registry["Sensitivity"] = 130
+        self.pc.registry["Sensitivity"] = 100
         self.pc.play(2500)
         self.pad.touch(line((800, 800), (1800, 800), 50))
         self.assertAlmostEqual(travel(self.pc.play(1000))[0], 2 * before, delta=2)
@@ -371,7 +372,7 @@ class TouchTest(DriverTest):
         self.pc.registry["Sensitivity"] = 0
         self.pc.play(2500)
         self.pad.touch(line((800, 800), (1800, 800), 50))
-        self.assertGreater(travel(self.pc.play(1000))[0], 500)
+        self.assertGreater(travel(self.pc.play(1000))[0], 900 * GAIN)
 
 
 class PointerTest(DriverTest):
@@ -382,11 +383,11 @@ class PointerTest(DriverTest):
         for units in (40, 80, 160, 400):
             with self.subTest(units=units):
                 self.pad.touch(line((800, 1000), (800 + units, 1000), 40))
-                self.assertAlmostEqual(travel(self.pc.play(1000))[0], units * 0.65, delta=3)
+                self.assertAlmostEqual(travel(self.pc.play(1000))[0], units * GAIN, delta=3)
 
     def test_steady_movement_is_steady(self):
-        """10 units per report are 6.5 pixels: sixes and sevens, nothing else."""
-        self.pad.touch(line((800, 1000), (1390, 1000), 60))
+        """13 units per report are 6.5 pixels: sixes and sevens, nothing else."""
+        self.pad.touch(line((800, 1000), (1567, 1000), 60))
         steps = [packet[1] for packet in self.pc.play(1000)]
         self.assertLessEqual(set(steps[6:-6]), {6, 7})
 
@@ -409,7 +410,7 @@ class PointerTest(DriverTest):
                                1, button=press, contacts=0)
                 packets = self.pc.play(2000)
                 self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
-                self.assertAlmostEqual(travel(packets)[0], 325, delta=10)
+                self.assertAlmostEqual(travel(packets)[0], 500 * GAIN, delta=10)
                 self.assertNotIn(WHEEL, [packet[3] for packet in packets])
                 self.pc.play(1500)
 
@@ -417,8 +418,8 @@ class PointerTest(DriverTest):
         """What the finger slides while pressing is not paid back later."""
         self.pad.touch([MIDDLE] * 10 + line(MIDDLE, (2100, 1100), 51), button=1)
         steps = [packet[1] for packet in self.pc.play(1500)]
-        self.assertLessEqual(max(steps), 7)
-        self.assertGreater(sum(steps), 250)
+        self.assertLessEqual(max(steps), 6)
+        self.assertGreater(sum(steps), 400 * GAIN)
 
 
 if __name__ == "__main__":
