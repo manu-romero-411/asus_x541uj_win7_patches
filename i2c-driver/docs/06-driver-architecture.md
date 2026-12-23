@@ -63,6 +63,26 @@ The pad's interrupt is GSI 109, a line of the ACPI node, not of the PCI function
 7 does not assign it to this device, so the pad is read every 10 ms, which is also its
 report rate. Each read is 16 bytes at 107 kHz: about 1.4 ms of a DPC.
 
+The rhythm matters as much as the rate. The pad keeps only its newest scan, and kernel
+timers expire on clock ticks, 15.6 ms apart unless somebody asks for more. Up to v67 a
+10 ms timer therefore read the pad at 64 Hz: some polls got one scan of movement and some
+two, and a steady finger moved the pointer in steps of 8, 11, 8, 11. Since v68 the driver
+asks for a 5 ms tick while it is polling, and counts each poll from the start of the
+previous one.
+
+## From the finger to the pointer
+
+```
+position -> tremor (2 units) -> gain -> backlog -> smoothing -> whole pixels -> mouse
+```
+
+Nothing is dropped on the way: what a stage does not pass on now, it keeps. Up to v67
+steps of one or two units were thrown away and the smoothing rounded each report down, so
+the pointer covered half the distance at 6 mm/s and none below 3 mm/s.
+
+A press of the button ends the clicking of that touch. What is left of it after the button
+is released looks exactly like a tap, and used to add a second click.
+
 ## Known limits
 
 * One report per poll. With two fingers the pad sends two reports per scan, so scrolling

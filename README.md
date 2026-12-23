@@ -19,7 +19,7 @@ any of it.
 |---|---|
 | `acpi.sys` patch to boot Windows 7 | x64 works; x86 tooling included but not hardware-tested ([details](acpi_driver/README.md)) |
 | Graphics / chipset / USB | works with vendor drivers |
-| **ELAN1200 touchpad** | own driver; pointer and gestures work, installation and suspend rewritten in v67 and pending on real hardware ([details](i2c-driver/README.md)) |
+| **ELAN1200 touchpad** | working with its own driver, suspend and resume included ([details](i2c-driver/README.md)) |
 
 ## Why the touchpad needs its own driver
 

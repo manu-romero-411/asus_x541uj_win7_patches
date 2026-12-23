@@ -17,13 +17,10 @@ Download the zip from the releases, unzip it and run `INSTALAR.bat` as administr
 
 | | |
 |---|---|
-| Pointer, taps, scroll, buttons | seen working on the laptop up to v66; same gesture code |
-| Installation through Plug and Play | new in v67, **pending on real hardware** |
-| Suspend and resume | new in v67, **pending on real hardware** |
-
-v67 passes its tests on an emulated kernel and an emulated pad
-([BUILDING.md](driver/BUILDING.md#tests)). Until somebody runs it on the laptop, that is
-all that can be said about the last two.
+| Installation, signing, start with Windows | working on the laptop since v67 |
+| Suspend and resume | working on the laptop since v67 |
+| Scroll, two-finger click, right button zone | working on the laptop |
+| Pointer at low speed, one click per press | reworked in v68, passes its [tests](driver/BUILDING.md#tests), **pending on the laptop** |
 
 ## The hardware, in one table
 

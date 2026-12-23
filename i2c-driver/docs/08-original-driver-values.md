@@ -11,6 +11,7 @@ millimetre is 31 pad units.
 | Right button zone | position of the contact kept until it lifts (§7, §24) | position in the report itself; with two fingers, the lower one | **taken in v67** |
 | Grab window | 450 ms (§6) | 450 ms | same |
 | Pointer gain | 1.0, left to Windows (§37) | 0.65 | profile |
+| Smoothing | none (§37) | 40 % | profile (25 %) |
 | Scroll direction | classic (§3.10 of MOTOR_PTP) | natural | profile |
 | Tap, longest | 500 ms (§8) | 320 ms | profile |
 | Double tap | 500 ms, 5 mm (§8) | 600 ms, 9.7 mm | profile |
@@ -18,7 +19,7 @@ millimetre is 31 pad units.
 | Grab starts at | 1.5 mm (§27) | 3.5 mm | profile |
 | Palm delay | 175 ms (§18) | 1200 ms | profile (250 ms) |
 | Scroll step | 20 units per report (§27) | 60 units per notch | not comparable: Windows 7 scrolls in notches |
-| Dead zone | 1.5 mm to start moving (§7) | 2 units, always | not taken |
+| Dead zone | 1.5 mm, for its gesture logic (§7); the pointer gets the raw position (§37) | 2 units, only against tremor | not taken |
 | Acceleration curve | that of Windows (§15, §22) | that of Windows | nothing to do: relative packets already go through it |
 
 "Profile" means `release/perfil-win10.reg`. The defaults stay where they were because
