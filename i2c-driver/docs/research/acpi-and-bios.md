@@ -21,13 +21,14 @@ Windows 8.
 
 ## Why Windows 7 does not see the pad
 
-* `\_SB.PCI0._INI` sets `OSYS` to `0x07D9` for Windows 7. Several methods of these nodes
-  compare it with `0x07DC`, Windows 8, and skip the interrupt routing below it.
-* Even without that, the node hangs from an I²C controller for which Windows 7 has no bus
-  driver, so nothing enumerates it.
+The node hangs from an I²C controller that Windows 7 has no driver for, and `acpi.sys`
+only announces the children of a device that has started. An inventory made before this
+driver worked agrees: 158 devices, `8086:9D61` without a driver, and no trace of the pad.
+With `elan1200.sys` running on the controller, `ACPI\ELAN1200\1` shows up.
 
-An inventory of the installed Windows 7 agrees: 158 devices, `8086:9D61` without a driver,
-and no trace of the pad.
+So `_STA` of `ETPD` does say "present" on Windows 7. The first report blamed `OSYS`, which
+`\_SB.PCI0._INI` sets to `0x07D9` there: several methods compare it with `0x07DC`, Windows
+8, but they belong to the other touchpads of the table.
 
 ## The patch that was not needed
 

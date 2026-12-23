@@ -1,8 +1,8 @@
 ; elan1200.inf -- ELAN1200 I2C-HID touchpad, Windows 7 x64
 ;
 ; The driver installs on the LPSS I2C controller the pad hangs from (00:15.1),
-; because Windows 7 never enumerates the ACPI node of the pad itself. The class
-; is Mouse on purpose: mouclass.sys is an upper filter of every device of that
+; because Windows 7 has no bus driver to reach the pad through its ACPI node (see
+; elan1200-pad.inf). The class is Mouse on purpose: mouclass.sys is an upper filter of every device of that
 ; class, and it is both the way into the pointer and the power policy owner that
 ; brings the controller back to D0 after a sleep.
 ;
@@ -14,7 +14,7 @@ Signature="$WINDOWS NT$"
 Class=Mouse
 ClassGuid={4D36E96F-E325-11CE-BFC1-08002BE10318}
 Provider=%PROVIDER%
-DriverVer=12/23/2026,1.0.0.70
+DriverVer=12/23/2026,1.0.0.71
 
 [DestinationDirs]
 DefaultDestDir=12

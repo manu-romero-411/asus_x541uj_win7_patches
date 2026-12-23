@@ -46,6 +46,7 @@ cp "$build/diag/elan1200.sys" "$package/diag/"
 for folder in "$package" "$package/diag"; do
     sed 's/$/\r/' "$driver/elan1200.inf" >"$folder/elan1200.inf"
 done
+sed 's/$/\r/' "$driver/elan1200-pad.inf" >"$package/elan1200-pad.inf"
 
 (cd "$package" && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z |
     xargs -0 sha256sum >"$build/SHA256SUMS.txt" && mv "$build/SHA256SUMS.txt" .)

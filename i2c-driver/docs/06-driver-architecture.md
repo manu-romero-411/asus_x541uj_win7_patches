@@ -17,10 +17,15 @@ pci.sys             BAR, config space
 
 ## Why on the controller and not on the pad
 
-Windows 7 has no I²C bus driver for this chip, so nobody enumerates the ACPI node of
-the pad. It would be hidden anyway: `OSYS` is below `0x07DC` on Windows 7 and several
-methods of the touchpad nodes check it ([research/acpi-and-bios.md](research/acpi-and-bios.md)).
-The PCI function is there, it has resources, and nothing else claims it.
+Windows 7 has no I²C bus driver for this chip, so a driver on the ACPI node of the pad
+would have no way to reach it. The PCI function is there, it has resources, and nothing
+else claims it.
+
+The node does appear, as `ACPI\ELAN1200\1`, but only since `elan1200.sys` starts the
+controller: `acpi.sys` announces the children of a device once it is running. It needs no
+driver, and `elan1200-pad.inf` says so to Windows with a
+[null driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-null-driver).
+Without it the node stays in Device Manager as "drivers not installed", code 28.
 
 ## Why class Mouse
 
@@ -46,6 +51,7 @@ would still have to be turned into mouse packets here.
 | `touch.c` | touch reports in, mouse packets out. No hardware |
 | `settings.c` | the registry values, in one table |
 | `elan1200.inf` | installation |
+| `elan1200-pad.inf` | a name for the ACPI node of the pad, without a driver |
 
 ## Who touches the hardware
 

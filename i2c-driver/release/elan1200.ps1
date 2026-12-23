@@ -138,7 +138,10 @@ function Install-Touchpad {
     Write-Host '2) Leftovers of previous versions'
     Remove-OldVersion
 
-    Write-Host '3) Driver (if Windows warns about the publisher, install anyway)'
+    Write-Host '3) Driver (Windows warns about the publisher twice: install anyway)'
+    # First, so that it is already in the store when the driver starts and the
+    # ACPI node of the pad shows up. It only gives that node a name.
+    & pnputil -i -a "$Here\elan1200-pad.inf" | Out-Null
     try {
         $restart = [Native]::Install($HardwareId, "$folder\elan1200.inf")
     } catch {

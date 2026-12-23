@@ -1,15 +1,16 @@
-ELAN1200 v70 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
+ELAN1200 v71 - touchpad of the ASUS X541UJ / F541UJ on Windows 7 x64
 =====================================================================
 
 Install
 -------
 1. Right click INSTALL.bat, "Run as administrator".
-2. Windows warns that it cannot verify the publisher: install anyway.
+2. Windows warns twice that it cannot verify the publisher: install anyway.
 3. Restart if it asks for it.
 
 That is all. There is no service to start and no scheduled task: the touchpad is
 one more mouse in Device Manager, and Windows starts it, suspends it and wakes it
-with the computer.
+with the computer. The "touchpad node" under System devices is the same pad as the
+BIOS declares it. It has no driver because it needs none.
 
 The first install also turns off "Enhance pointer precision", because the driver
 is tuned without it. It is a setting of your Windows user, so it affects any other
@@ -36,12 +37,12 @@ DebugView as administrator with Capture Kernel, and disable and enable the devic
 A good start prints this, in this order:
 
     ELAN1200: mouclass connected
-    ELAN1200: ***** ELAN1200 v70 *****, BAR0 0x...
+    ELAN1200: ***** ELAN1200 v71 *****, BAR0 0x...
     ELAN1200: controller up after 0 ms
     ELAN1200: SET_POWER(on) -> 0x00000000
     ELAN1200: pad 04f3:3045 -> 0x00000000
     ELAN1200: feature 0x03 is 05 00 03 03 00 -> 0x00000000
-    ELAN1200: v70: touchpad running after 1 attempt(s)
+    ELAN1200: v71: touchpad running after 1 attempt(s)
 
 And coming back from sleep, the same from "controller up" on, preceded by:
 
@@ -70,6 +71,7 @@ In an ISO
 With the image mounted (dism /mount-wim), from this folder:
 
     dism /image:C:\mount /add-driver /driver:elan1200.inf /forceunsigned
+    dism /image:C:\mount /add-driver /driver:elan1200-pad.inf /forceunsigned
 
 and iso\setupcomplete.cmd and elan1200.cer in sources\$OEM$\$$\Setup\Scripts\.
 The touchpad works from the first restart after the setup.

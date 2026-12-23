@@ -1,0 +1,32 @@
+; elan1200-pad.inf -- a name for the ACPI node of the pad, and no driver
+;
+; Once elan1200.sys has started the I2C controller, acpi.sys announces the pad
+; that hangs from it as ACPI\ELAN1200. Nothing has to drive that node, because
+; elan1200.sys already talks to the pad through the controller, but Windows
+; shows any device without an INF as "drivers not installed", code 28.
+;
+; Class System and not Mouse: mouclass.sys filters every device of its class,
+; and here it would find nobody to connect to.
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%PROVIDER%
+DriverVer=12/23/2026,1.0.0.71
+
+[Manufacturer]
+%PROVIDER%=ElanMfg,NTamd64.6.1
+
+[ElanMfg.NTamd64.6.1]
+%DEVICE%=Pad_Install,ACPI\ELAN1200
+
+[Pad_Install.NT]
+
+; The null driver: a function driver without a name.
+[Pad_Install.NT.Services]
+AddService=,0x00000002
+
+[Strings]
+PROVIDER="ASUS X541UJ Windows 7 patches"
+DEVICE="ELAN1200 touchpad node (driven by elan1200.sys)"

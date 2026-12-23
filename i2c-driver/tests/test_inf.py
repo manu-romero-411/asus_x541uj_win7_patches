@@ -65,6 +65,22 @@ class InfTest(unittest.TestCase):
         self.assertTrue(value.endswith("SUBSYS_18D01043"))
 
 
+class PadNodeTest(unittest.TestCase):
+    """elan1200-pad.inf, the null driver of the ACPI node."""
+
+    def test_null_driver(self):
+        """A function driver without a name, and outside the class of mouclass.sys."""
+        inf = parse((ROOT / "driver" / "elan1200-pad.inf").read_text(encoding="ascii"))
+        self.assertEqual(inf["elanmfg.ntamd64.6.1"], [("%DEVICE%", "Pad_Install,ACPI\\ELAN1200")])
+        self.assertEqual(inf["pad_install.nt.services"], [("AddService", ",0x00000002")])
+        self.assertEqual(dict(inf["version"])["Class"], "System")
+
+    def test_the_installer_can_remove_it(self):
+        """elan1200.ps1 finds its packages by the name of the driver in the text."""
+        text = (ROOT / "driver" / "elan1200-pad.inf").read_text(encoding="ascii")
+        self.assertIn("elan1200.sys", dict(parse(text)["strings"])["DEVICE"])
+
+
 class SettingsTest(unittest.TestCase):
     """The defaults are written twice: in the driver and in CONFIGURE.bat."""
 
