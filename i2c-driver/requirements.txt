@@ -1,0 +1,7 @@
+# build.sh
+ziglang==0.17.1
+# scripts/package.sh (signing)
+cryptography
+# tests
+unicorn>=2.1
+pefile
