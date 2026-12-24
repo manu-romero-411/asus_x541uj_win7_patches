@@ -1,25 +1,20 @@
-# Compiles, tests and signs the touchpad driver. Every push and pull request gets
-# that; a push to main also publishes the result as the release.
+# Compiles, tests, signs and zips everything on every push and pull request. A tag
+# also publishes the zips as the release of that name.
 name: release
 
 on:
   push:
-    paths:
-      - 'i2c-driver/**'
-      - 'scripts/**'
-      - 'tools/**'
-      - '.github/workflows/release.yml'
   pull_request:
-    paths:
-      - 'i2c-driver/**'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  driver:
+  package:
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,23 +23,24 @@ jobs:
 
       - name: Compile, test and package
         run: |
+          sudo apt-get update
           sudo apt-get install -y osslsigncode
           pip install -r i2c-driver/requirements.txt
-          echo "NAME=elan1200-$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_ENV"
-          . "$GITHUB_ENV"
-          ./scripts/package.sh "$NAME"
+          ./scripts/package.sh "$VERSION"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.NAME }}
-          path: build/${{ env.NAME }}
+          name: x541uj_win7_${{ env.VERSION }}
+          path: build/*.zip
 
-      - name: Publish, one release alive at a time
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - name: Publish the release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          old="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
-          gh release create "$NAME" "build/$NAME.zip" --title "$NAME" \
-            --notes "ELAN1200 touchpad driver for Windows 7 x64 (ASUS X541UJ), built from $GITHUB_SHA. Unzip and run INSTALL.bat as administrator."
-          for tag in $old; do gh release delete "$tag" --yes --cleanup-tag; done
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            Windows 7 x64 on the ASUS X541UJ / F541UJ. Each zip has its own instructions.
+
+            - **touchpad_driver**: the ELAN1200 touchpad. Run `INSTALL.bat` as administrator.
+            - **acpi_driver**: the tool that patches `acpi.sys` and the scripts that install the result. It does not include `acpi.sys`, which belongs to Microsoft.
+            - **clock_sync**: sets the clock when a network connects, for a PC without a CMOS battery. Run `INSTALL.bat` as administrator.
+        run: gh release create "$VERSION" build/*.zip --verify-tag --title "$VERSION" --notes "$NOTES"

@@ -10,8 +10,8 @@ two-finger right click, the physical buttons by zone and palm rejection.
 
 ## Install
 
-Download the zip from the releases, unzip it and run `INSTALL.bat` as administrator.
-`README.txt`, inside, has the rest.
+Download `x541uj_win7_touchpad_driver_<tag>.zip` from the releases, unzip it and run
+`INSTALL.bat` as administrator. `README.txt`, inside, has the rest.
 
 ## State
 

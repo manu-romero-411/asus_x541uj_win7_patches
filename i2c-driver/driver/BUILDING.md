@@ -5,7 +5,7 @@ On Linux, with Python 3 and nothing else to download by hand:
 ```bash
 pip install -r i2c-driver/requirements.txt
 ./i2c-driver/driver/build.sh                 # driver/build/elan1200.sys, with log
-./scripts/package.sh                         # build/elan1200.zip: built, tested, signed
+./scripts/package.sh                         # build/*.zip: built, tested, signed
 ```
 
 The compiler, the linker, the driver headers and the export lists of `ntoskrnl.exe` and

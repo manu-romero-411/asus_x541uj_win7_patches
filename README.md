@@ -14,6 +14,18 @@ any of it.
 | [`i2c-driver/`](i2c-driver/README.md) | Driver for the **ELAN1200** I²C-HID touchpad on Windows 7, with its tests, hardware documentation and reverse engineering notes. |
 | [`clock_sync/`](clock_sync/README.md) | Sets the clock when a network connects, for a PC without a CMOS battery. |
 
+## Releases
+
+Every tag publishes a release with a zip of each one:
+
+| Zip | From |
+|---|---|
+| `x541uj_win7_touchpad_driver_<tag>.zip` | `i2c-driver/`, compiled and test-signed |
+| `x541uj_win7_acpi_driver_<tag>.zip` | `acpi_driver/`, without `acpi.sys`: you patch your own copy |
+| `x541uj_win7_clock_sync_<tag>.zip` | `clock_sync/` |
+
+`scripts/package.sh <version>` makes the same three locally.
+
 ## Status
 
 | Component | State |
