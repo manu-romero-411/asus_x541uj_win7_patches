@@ -87,7 +87,7 @@ sha256sum -c dist/SHA256SUMS
 
 ## Installing
 
-Only x64, on the laptop itself, as administrator. **Simulated, not yet confirmed on the laptop.**
+Only x64, on the laptop itself, as administrator. Working on the F541UJ: it boots from the renamed copy.
 
 1. Copy the `windows/` folder to the laptop. If its `acpi.sys` is not patched yet, put the signed output of `build` in that folder as `acpi-x64.sys`.
 2. Run `INSTALL.bat` and restart.

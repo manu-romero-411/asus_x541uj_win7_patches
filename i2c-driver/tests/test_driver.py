@@ -424,7 +424,7 @@ class GrabTest(DriverTest):
 
     def test_moving_on_after_a_tap_is_not_a_drag(self):
         """Too late, too far, or after a short stroke: one click, and the pointer moves."""
-        for slide, gap, back in ((0, 300, 0), (0, 120, 200), (40, 120, 90)):
+        for slide, gap, back in ((0, 300, 0), (0, 120, 280), (40, 120, 90)):
             with self.subTest(slide=slide, gap=gap, back=back):
                 end = MIDDLE[0] + slide
                 self.pad.touch(line(MIDDLE, (end, MIDDLE[1]), 12))
@@ -483,6 +483,29 @@ class GrabTest(DriverTest):
         self.assertLessEqual(max(steps), 6)
         self.assertGreater(sum(steps), 500 * GAIN)
 
+    def test_a_trembling_finger_taps(self):
+        """A finger that shakes 2 or 3 units goes nowhere, however long it stays."""
+        for shake in (2, 3):
+            for reports in (8, 20, 30):
+                with self.subTest(shake=shake, reports=reports):
+                    self.pad.touch([(1600 + shake * (i % 2), 1100) for i in range(reports)])
+                    self.pad.touch(line(MIDDLE, (2200, 1100), 60), start_ms=10 * reports + 100)
+                    packets = self.pc.play(3000)
+                    self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
+                    self.assertGreater(travel(packets)[0], 500 * GAIN)
+
+    def test_a_firm_finger_is_not_a_palm(self):
+        """It gets as big as one when it holds on: at the start of the drag, or halfway."""
+        for soft in (4, 30):
+            with self.subTest(soft=soft):
+                path = line(MIDDLE, (2200, 1100), 60)
+                self.pad.touch([MIDDLE] * 8)
+                self.pad.touch(path[:soft], start_ms=200, lift=False)
+                self.pad.touch(path[soft:], start_ms=200 + 10 * soft, size=(60, 140))
+                packets = self.pc.play(3000)
+                self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
+                self.assertGreater(travel(packets)[0], 500 * GAIN)
+
     def test_the_button_never_stays_down(self):
         """Whatever the touch after a tap turns into, somebody lets go."""
         rest = [MIDDLE] * 100
@@ -494,9 +517,7 @@ class GrabTest(DriverTest):
         self.pad.touch([MIDDLE] * 8)            # a finger that flattens into a palm
         self.pad.touch([MIDDLE] * 5, start_ms=200, lift=False)
         self.pad.touch([MIDDLE] * 100, start_ms=250, size=(60, 140))
-        packets = self.pc.play(1000)
-        self.assertEqual(buttons(packets), [LEFT_DOWN, LEFT_UP])
-        self.pc.play(2500)
+        self.assertEqual(buttons(self.pc.play(3500)), [LEFT_DOWN, LEFT_UP])
         self.pad.touch([MIDDLE] * 8)
         for contact, x in enumerate((1500, 1700)):
             self.pad.touch([(x, 1100)] * 60, contact, 200 + 50 * contact, contacts=2)

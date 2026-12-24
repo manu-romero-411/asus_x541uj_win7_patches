@@ -14,7 +14,7 @@
 #include <ntddmou.h>
 #include <kbdmou.h>
 
-#define ELAN_VERSION            "v75"   /* this string has to show up in the log */
+#define ELAN_VERSION            "v76"   /* this string has to show up in the log */
 #define ELAN1200_TAG            'neLE'
 
 /* The release build is the same source with ELAN_QUIET: every DbgPrint is dead
@@ -170,7 +170,6 @@ typedef struct _ELAN1200_DEVICE
     USHORT              ActionButtons[8];
     LONG                ActionData[8];
 
-    LONG                TouchMoved;
     ULONG               TouchDownMs;
     BOOLEAN             FingerDown;
     BOOLEAN             ButtonUsed;         /* this touch pressed the button: no tap */

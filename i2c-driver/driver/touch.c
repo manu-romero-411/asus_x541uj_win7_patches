@@ -633,8 +633,11 @@ ElanHandleTouch(
         }
     }
 
-    /* v69: a thumb that presses the button is flat and as big as a palm */
-    if (Device->PalmSize != 0 && !Device->ButtonUsed)
+    /* v69: a thumb that presses the button is flat and as big as a palm. v76: and
+     * so is a finger that holds on to a drag. Ignoring it lost the drag, or left
+     * the button down for good. From a tap to the end of its drag there are no palms.
+     */
+    if (Device->PalmSize != 0 && !Device->ButtonUsed && !Device->TapDown && !Device->Dragging)
     {
         if (tip && !Device->PalmSeen &&
             (Device->ContactWidth >= Device->PalmSize ||
@@ -643,7 +646,6 @@ ElanHandleTouch(
             Device->PalmSeen = TRUE;
             Device->PalmMs = now;
             Device->PalmMove = 0;
-            ElanReleaseTap(Device);     /* nobody will look at this touch again */
             DbgPrint("ELAN1200: contact of %lu by %lu, too big to be a finger,"
                      " ignored until it lifts\n",
                      Device->ContactWidth, Device->ContactHeight);
@@ -963,22 +965,31 @@ ElanHandleTouch(
         if (Device->FingerDown)
         {
             ULONG duration = now - Device->TouchDownMs;
+            LONG slid;
             BOOLEAN tap;
+
+            /* v76: from where it landed to where it lifts, and not the sum of
+             * every step: a finger that trembles goes nowhere, and at 100 reports
+             * a second that sum threw away any tap that was not a quick one.
+             */
+            dx = X - Device->TouchDownX;
+            dy = Y - Device->TouchDownY;
+            slid = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
 
             Device->FingerDown = FALSE;
 
             tap = (BOOLEAN)(Device->TapOnlyOne &&
                             duration >= Device->TapMinMs &&
                             duration <= Device->TapMaxMs &&
-                            Device->TouchMoved <= (LONG)Device->TapMaxMove &&
+                            slid <= (LONG)Device->TapMaxMove &&
                             Device->HeldButtons == 0 &&
                             !liveOther &&
                             (Device->LastWheelMs == 0 ||
                              (now - Device->LastWheelMs) > ELAN_TAP_SETTLE_MS));
 
-            DbgPrint("ELAN1200: touch %lu ms, moved %ld, size up to %lu,"
+            DbgPrint("ELAN1200: touch %lu ms, slid %ld, size up to %lu,"
                      " at %lu%%,%lu%%, one finger %s -> %s\n",
-                     duration, Device->TouchMoved, Device->ContactMaxSize,
+                     duration, slid, Device->ContactMaxSize,
                      (ULONG)((X * 100) / ELAN_PAD_WIDTH),
                      (ULONG)((Y * 100) / ELAN_PAD_HEIGHT),
                      Device->TapOnlyOne ? "yes" : "no",
@@ -1003,9 +1014,7 @@ ElanHandleTouch(
                  * little, were a tap and a drag. Real taps hardly slide. Those
                  * that do still click, but the next touch only moves.
                  */
-                dx = X - Device->TouchDownX;
-                dy = Y - Device->TouchDownY;
-                if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= ELAN_GRAB_SLIDE)
+                if (slid >= ELAN_GRAB_SLIDE)
                 {
                     ElanReleaseTap(Device);
                 }
@@ -1066,6 +1075,9 @@ ElanHandleTouch(
         dx = X - Device->LastTapX;
         dy = Y - Device->LastTapY;
 
+        DbgPrint("ELAN1200: landed %lu ms after the last tap, %ld,%ld units away, button %s\n",
+                 now - Device->TapDownMs, dx, dy, Device->TapDown ? "still down" : "up");
+
         if (Device->TapDown &&
             (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) <= (LONG)Device->DoubleTapArea)
         {
@@ -1084,17 +1096,10 @@ ElanHandleTouch(
         Device->TouchDownMs = now;
         Device->TouchDownX = X;
         Device->TouchDownY = Y;
-        Device->TouchMoved = 0;
         Device->TapOnlyOne = (BOOLEAN)!Device->ButtonUsed;
         return;
     }
 
-    if (hadContact)
-    {
-        dx = X - prevX;
-        dy = Y - prevY;
-        Device->TouchMoved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-    }
     ElanMovePointer(Device, stepX, stepY);
 }
 

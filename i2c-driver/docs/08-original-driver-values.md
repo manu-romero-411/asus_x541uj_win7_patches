@@ -14,7 +14,7 @@ units.
 | Smoothing | none | 10 % | profile |
 | Scroll direction | classic | natural | profile |
 | Tap, longest | 500 ms | 320 ms | profile |
-| Next tap within | 500 ms, 5 mm | 200 ms, 5 mm | a tap releases the button when that time is over |
+| Next tap within | 500 ms, 5 mm | 250 ms, 8 mm | a tap releases the button when that time is over |
 | Grab starts at | 1.5 mm | 2 mm | profile |
 | Palm delay | 175 ms | 1200 ms | profile (250 ms) |
 | Scroll step | 20 units per report | 60 units per notch | not comparable: Windows 7 scrolls in notches |

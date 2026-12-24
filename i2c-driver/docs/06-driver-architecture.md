@@ -95,8 +95,8 @@ than half a pad away, palm size) come back when the finger that pressed has lift
 
 ## Tap and drag
 
-A tap presses the button as soon as the finger lifts, and lets go `TapHoldMs` later, 200
-ms. What a touch does if it lands in that time, within 5 mm of the tap:
+A tap presses the button as soon as the finger lifts, and lets go `TapHoldMs` later, 250
+ms. What a touch does if it lands in that time, within 8 mm of the tap:
 
 | The next touch | Windows gets |
 |---|---|
