@@ -442,11 +442,18 @@ def verify_file(path: Path, cert: Optional[Path], osslsigncode: Optional[str], o
     pe = parse_pe(path.read_bytes())
     if not pe.security_size:
         raise PatchError("file has no embedded signature")
-    command = [tool_path("osslsigncode", osslsigncode), "verify"]
+    signer = tool_path("osslsigncode", osslsigncode)
+    command = [signer, "verify"]
     with tempfile.TemporaryDirectory(prefix="acpi-verify-") as temp:
         if cert is not None:
             command.extend(["-CAfile", str(pem_certificate(cert, openssl, Path(temp)))])
-        command.extend(["-ignore-timestamp", "-ignore-cdp", "-ignore-crl", "-verbose", "-in", str(path)])
+        command.extend(["-ignore-timestamp", "-ignore-cdp", "-verbose", "-in", str(path)])
+        # osslsigncode 2.8, the one of Ubuntu 24.04, rejects this one. Its help also
+        # exits with an error, so run_tool is no use here.
+        usage = subprocess.run([signer, "verify", "--help"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, errors="replace", check=False)
+        if "-ignore-crl" in usage.stdout:
+            command.append("-ignore-crl")
         return run_tool(command)
 
 

@@ -42,7 +42,7 @@ If working with a separately supplied PnP package, Microsoft’s test-signing wo
 
 ## Verification limitations
 
-`verify` uses `osslsigncode verify -CAfile <cert> -ignore-timestamp -ignore-cdp -ignore-crl -verbose`. It checks the embedded signature/digest against the supplied certificate, but deliberately avoids network lookups and does not validate timestamp/CRL/CDP information. Without `--cert`, it uses system roots and a self-signed test certificate will normally fail. The tool does not claim that Windows will load the driver or that Microsoft trusts it. The x64 test result is a user-reported boot result, not a certification result.
+`verify` uses `osslsigncode verify -CAfile <cert> -ignore-timestamp -ignore-cdp -verbose`, plus `-ignore-crl` where that option exists. It checks the embedded signature/digest against the supplied certificate, but deliberately avoids network lookups and does not validate timestamp/CRL/CDP information. Without `--cert`, it uses system roots and a self-signed test certificate will normally fail. The tool does not claim that Windows will load the driver or that Microsoft trusts it. The x64 test result is a user-reported boot result, not a certification result.
 
 ## Why normal policy is not guaranteed
 
